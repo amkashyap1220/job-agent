@@ -4,7 +4,7 @@
  */
 import type { Page } from "@cloudflare/playwright";
 import type { Answer, Answers, Field, FieldType } from "./schema";
-import { norm } from "./util";
+import { norm, samePlace } from "./util";
 
 export interface PageField extends Field {
   /** Other names the same control goes by (id and name often differ) */
@@ -148,7 +148,7 @@ export async function findBlocker(page: Page, status?: number): Promise<Blocker 
 async function fillOne(page: Page, index: number, control: PageField, answer: Answer, resume: FileUpload): Promise<string | null> {
   const at = page.locator(`[data-ja="${index}"]`);
   const values = Array.isArray(answer.value) ? answer.value : [answer.value];
-  const optionIndex = (v: string) => control.options.findIndex((o) => norm(o) === norm(v));
+  const optionIndex = (v: string) => control.options.findIndex((o) => samePlace(control.label, o, v));
   switch (control.widget) {
     case "file": {
       await at.setInputFiles({ name: resume.name, mimeType: resume.mimeType, buffer: resume.buffer as never });
@@ -191,11 +191,13 @@ async function fillOne(page: Page, index: number, control: PageField, answer: An
     }
     case "combobox": {
       await at.click();
-      await at.pressSequentially(values[0]!, { delay: 10 });
+      // Typing "TX" would hide "Texas" from the list, but both start with the same letter
+      const short = /\b(state|country)\b/i.test(control.label) && values[0]!.length <= 3;
+      await at.pressSequentially(short ? values[0]![0]! : values[0]!, { delay: 10 });
       const options = page.locator("[role=option]:visible");
       await options.first().waitFor({ timeout: 6000 }).catch(() => undefined);
       const texts = await options.allTextContents();
-      const exact = texts.findIndex((t) => norm(t) === norm(values[0]!));
+      const exact = texts.findIndex((t) => samePlace(control.label, t, values[0]!));
       // Place pickers list "Chicago, Illinois, United States" for "Chicago, IL": take it only when it is the one match
       const city = norm(values[0]!.split(",")[0]!);
       const near = /location|city/i.test(control.label) ? texts.flatMap((t, i) => (norm(t.split(",")[0]!) === city ? [i] : [])) : [];

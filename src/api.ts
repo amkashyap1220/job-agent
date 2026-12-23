@@ -8,7 +8,7 @@ import { addJob, addSource, UserError } from "./discovery";
 import type { Env } from "./env";
 import { connectUrl, disconnect, finishConnect } from "./gmail";
 import { send } from "./notify";
-import { Profile, Settings, WAITING } from "./schema";
+import { completeProfile, Profile, Settings, WAITING } from "./schema";
 import { think } from "./queue";
 import { parseBoardUrl, SOURCES } from "./sources";
 import { retryThinking } from "./thinking";
@@ -231,7 +231,9 @@ const routes: [string, RegExp, Handler][] = [
 
   ["GET", /^\/profile$/, async ({ env }) => ({ profile: await getProfile(env), resumes: await all(env, "SELECT id, label, file_name, size, is_default, created_at FROM resumes WHERE deleted_at IS NULL ORDER BY id DESC"), answers: (await all(env, "SELECT id, question, company, value, updated_at FROM answers ORDER BY question")).map((a) => ({ ...a, value: JSON.parse(a.value as string) as unknown })), reading: Boolean(await count(env, "SELECT COUNT(*) AS n FROM thinking WHERE kind = 'profile' AND status IN ('waiting', 'claimed')")) })],
   ["PUT", /^\/profile$/, async (c) => {
-    await saveProfile(c.env, await body(c, Profile), true);
+    // A dashboard tab opened before an update may not know every detail, and must not erase it
+    const old = (await getProfile(c.env))?.value;
+    await saveProfile(c.env, await body(c, z.preprocess((raw) => completeProfile(raw, old), Profile)), true);
     await c.env.DB.batch([
       c.env.DB.prepare("UPDATE action_items SET status = 'done', resolved_at = ? WHERE kind = 'profile' AND status = 'open'").bind(now()),
       c.env.DB.prepare("UPDATE tasks SET next_at = 0 WHERE name = 'discovery'"),

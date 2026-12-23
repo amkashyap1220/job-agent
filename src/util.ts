@@ -4,6 +4,18 @@ export const MINUTE = 60_000, HOUR = 60 * MINUTE, DAY = 24 * HOUR;
 /** Lower case, no punctuation, single spaces: for comparing names and questions */
 export const norm = (s: string) => s.normalize("NFKD").replace(/[\u0300-\u036f]/g, "").toLowerCase().replace(/[^a-z0-9+#]+/g, " ").trim();
 
+const STATES = "Alabama AL,Alaska AK,Arizona AZ,Arkansas AR,California CA,Colorado CO,Connecticut CT,Delaware DE,District of Columbia DC,Florida FL,Georgia GA,Hawaii HI,Idaho ID,Illinois IL,Indiana IN,Iowa IA,Kansas KS,Kentucky KY,Louisiana LA,Maine ME,Maryland MD,Massachusetts MA,Michigan MI,Minnesota MN,Mississippi MS,Missouri MO,Montana MT,Nebraska NE,Nevada NV,New Hampshire NH,New Jersey NJ,New Mexico NM,New York NY,North Carolina NC,North Dakota ND,Ohio OH,Oklahoma OK,Oregon OR,Pennsylvania PA,Rhode Island RI,South Carolina SC,South Dakota SD,Tennessee TN,Texas TX,Utah UT,Vermont VT,Virginia VA,Washington WA,West Virginia WV,Wisconsin WI,Wyoming WY"
+  .split(",").map((s) => [norm(s.slice(0, -3)), norm(s.slice(-2))]);
+const US = ["united states", "united states of america", "usa", "us", "u s", "u s a"];
+/** Other ways a form may write the same state or country, such as IL for Illinois */
+export function samePlace(label: string, a: string, b: string): boolean {
+  const l = norm(label), x = norm(a), y = norm(b);
+  if (x === y) return true;
+  if (/\bcountry\b/.test(l) && US.includes(x) && US.includes(y)) return true;
+  // Lists often say "Illinois (IL)" or "IL - Illinois"
+  return /\bstate\b/.test(l) && STATES.some(([name, code]) => { const all = [name, code, `${name} ${code}`, `${code} ${name}`]; return all.includes(x) && all.includes(y); });
+}
+
 export const fingerprint = (company: string, title: string) =>
   `${norm(company).replace(/\b(inc|llc|ltd|corp|corporation|co)\b/g, "").replace(/\s+/g, " ").trim()}|${norm(title)}`;
 

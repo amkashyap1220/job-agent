@@ -45,7 +45,9 @@ export type Settings = z.infer<typeof Settings>;
 const text = z.string().describe("Empty string if the resume does not say");
 export const Profile = z.object({
   contact: z.object({
-    firstName: text, lastName: text, email: text, phone: text, city: text, state: text, country: text,
+    firstName: text, middleName: text, lastName: text, preferredName: text, email: text, phone: text,
+    address1: text.describe("Street address. Empty string if the resume does not say"), address2: text.describe("Apartment, suite or unit. Empty string if the resume does not say"),
+    city: text, state: text, zip: text, country: text,
     linkedin: text, github: text, website: text,
   }),
   summary: text,
@@ -60,10 +62,28 @@ export const Profile = z.object({
   workAuthorization: z.object({
     authorizedInUs: z.boolean().nullable().describe("null unless the resume states it"),
     needsSponsorship: z.boolean().nullable().describe("null unless the resume states it"),
+    over18: z.boolean().nullable().describe("null unless the resume states it"),
   }),
-  preferences: z.object({ salaryExpectation: text, startDate: text, willingToRelocate: z.boolean().nullable().describe("null unless the resume states it") }),
+  preferences: z.object({ salaryExpectation: text, startDate: text, noticePeriod: text, heardAbout: z.string().describe("Always an empty string: not on a resume"), willingToRelocate: z.boolean().nullable().describe("null unless the resume states it") }),
 });
 export type Profile = z.infer<typeof Profile>;
+
+const BLANK: Pick<Profile, "contact" | "workAuthorization" | "preferences"> = {
+  contact: { firstName: "", middleName: "", lastName: "", preferredName: "", email: "", phone: "", address1: "", address2: "", city: "", state: "", zip: "", country: "", linkedin: "", github: "", website: "" },
+  workAuthorization: { authorizedInUs: null, needsSponsorship: null, over18: null },
+  preferences: { salaryExpectation: "", startDate: "", noticePeriod: "", heardAbout: "", willingToRelocate: null },
+};
+/** A profile saved before a detail was added lacks it: take it from the old profile, or leave it blank */
+export function completeProfile(raw: unknown, old?: Profile): unknown {
+  if (!raw || typeof raw !== "object") return raw;
+  const p = raw as Partial<Profile>;
+  return {
+    ...p,
+    contact: { ...BLANK.contact, ...old?.contact, ...p.contact },
+    workAuthorization: { ...BLANK.workAuthorization, ...old?.workAuthorization, ...p.workAuthorization },
+    preferences: { ...BLANK.preferences, ...old?.preferences, ...p.preferences },
+  };
+}
 
 export type FieldType = "text" | "textarea" | "select" | "multiselect" | "checkbox" | "file";
 export interface Field {

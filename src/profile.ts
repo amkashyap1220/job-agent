@@ -13,9 +13,9 @@ Do not infer, improve or add anything. Use an empty string, an empty list or nul
     if (old) {
       answer.workAuthorization.authorizedInUs ??= old.workAuthorization.authorizedInUs;
       answer.workAuthorization.needsSponsorship ??= old.workAuthorization.needsSponsorship;
+      answer.workAuthorization.over18 ??= old.workAuthorization.over18;
       answer.preferences.willingToRelocate ??= old.preferences.willingToRelocate;
-      answer.preferences.salaryExpectation ||= old.preferences.salaryExpectation;
-      answer.preferences.startDate ||= old.preferences.startDate;
+      for (const k of ["salaryExpectation", "startDate", "noticePeriod", "heardAbout"] as const) answer.preferences[k] ||= old.preferences[k];
       for (const k of Object.keys(answer.contact) as (keyof Profile["contact"])[]) answer.contact[k] ||= old.contact[k];
     }
     await saveProfile(env, answer, false);

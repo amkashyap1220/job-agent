@@ -11,12 +11,14 @@ import { getApp, getJob, getProfile, parseAnswers, parseFields } from "./db";
 import { profileText } from "./matching";
 import { RejectedAnswer, type Work } from "./queue";
 import type { Answer, Answers, Field, Profile } from "./schema";
-import { norm, quoted } from "./util";
+import { norm, quoted, samePlace } from "./util";
 import { finishPreparing } from "./workflow";
 
 /** Only Alex answers these: identity, legal status, consent, money */
 const SENSITIVE = /\b(gender|sex|sexual|race|racial|ethnic\w*|hispanic|latin[oax]?|veteran|military|disab\w*|pronouns?|age|birth|religio\w*|marital|pregnan\w*|criminal|convict\w*|felony|arrest\w*|background check|drug|clearance|citizen\w*|visa|sponsor\w*|authori[sz]ed|authori[sz]ation|eligible to work|right to work|salary|compensation|pay|agree|agreement|consent|certify|acknowledge\w*|attest|confirm|privacy|terms|signature|social security|ssn|non.?compete|relative|related to|referred|worked (?:for|at|here)|previously (?:worked|employed)|applied)\b/i;
-export const isSensitive = (label: string) => SENSITIVE.test(label);
+/** Where Alex lives stays between the profile and the form: Claude never needs it */
+const ADDRESS = /^((home|mailing|street|current|permanent|residential|postal|full|your) )*address( line)?( \d| one| two)?$|\b(zip|postal code|postcode)\b/;
+export const isSensitive = (label: string) => SENSITIVE.test(label) || ADDRESS.test(norm(label));
 
 const OTHER_COUNTRY = /\b(canad\w*|uk|united kingdom|brit\w*|eu|europe\w*|german\w*|france|french|ireland|irish|india|austral\w*|mexic\w*|spain|netherlands|poland|singapore|japan|brazil)\b/i;
 const IN_US = /\b(united states|u\.?s\.?a?|america)(?=\W|$)/i;
@@ -27,14 +29,28 @@ function yesNo(field: Field, yes: boolean): string | null {
   const hits = field.options.filter((o) => norm(o).split(" ")[0] === (yes ? "yes" : "no"));
   return hits.length === 1 ? hits[0]! : null;
 }
-const pick = (field: Field, value: string) => (field.options.length ? field.options.find((o) => norm(o) === norm(value)) ?? null : value);
+const pick = (field: Field, value: string) => (field.options.length ? field.options.find((o) => norm(o) === norm(value)) ?? field.options.find((o) => samePlace(field.label, o, value)) ?? null : value);
 
-function fromProfile(field: Field, p: Profile): string | null {
-  const l = norm(field.label), c = p.contact;
+const LINE2 = /^((home|mailing|street|current|permanent) )?address( line)? (2|two)$|^(apt|apartment|suite|unit)( (apt|apartment|suite|unit|number|no|or|etc))*$/;
+const ZIP = /^(zip|postal|post)( ?code)?( (or )?(zip|postal|post)( ?code)?)?$/;
+
+/** One box for the whole address, or a street line next to boxes for the rest */
+function address(l: string, form: string[], c: Profile["contact"]): string {
+  if (!c.address1) return "";
+  const line = /street|line|\d$|one$/.test(l), split = form.some((x) => ZIP.test(x) || LINE2.test(x) || /^(city|town)\b/.test(x));
+  const street = form.some((x) => LINE2.test(x)) ? c.address1 : [c.address1, c.address2].filter(Boolean).join(", ");
+  return line || split ? street : [street, c.city, `${c.state} ${c.zip}`.trim()].filter(Boolean).join(", ");
+}
+
+function fromProfile(field: Field, p: Profile, form: string[]): string | null {
+  // Forms often say whose place it is: "Home city", "Mailing address: ZIP"
+  const l = norm(field.label).replace(/^((home|mailing|permanent|residential|your) (address )?)(?=(city|town|state|province|zip|postal|country)\b)/, ""), c = p.contact, pref = p.preferences;
   if (field.type === "file" || field.type === "checkbox" || field.type === "multiselect") return null;
   const is = (re: RegExp) => re.test(l);
   let v = "";
-  if (is(/^(legal |preferred )?first name$/)) v = c.firstName;
+  if (is(/^(legal )?first name$/)) v = c.firstName;
+  else if (is(/^(legal )?middle name$/)) v = c.middleName;
+  else if (is(/^preferred (first )?name$|^nickname$/)) v = c.preferredName || c.firstName;
   else if (is(/^(legal )?last name$|^surname$|^family name$/)) v = c.lastName;
   else if (is(/^(your |legal )?(full )?(legal )?name$/)) v = `${c.firstName} ${c.lastName}`.trim();
   else if (is(/^(your )?e ?mail( address)?$/)) v = c.email;
@@ -43,8 +59,18 @@ function fromProfile(field: Field, p: Profile): string | null {
   else if (is(/^(your )?git ?hub( profile| url| link)*$/)) v = c.github;
   else if (is(/^(your )?((personal )?website|portfolio)( url| link)?$/)) v = c.website;
   else if (is(/^(current )?(location|city)( city)?$|^location city$/)) v = is(/^city$/) || !c.state ? c.city : [c.city, c.state].filter(Boolean).join(", ");
-  else if (is(/^state$/)) v = c.state;
-  else if (is(/^country$/)) v = c.country;
+  else if (is(LINE2)) v = c.address2;
+  else if (ADDRESS.test(l) && !is(/zip|post/)) v = address(l, form, c);
+  else if (is(ZIP)) v = c.zip;
+  else if (is(/^town$|^city (or )?town$/)) v = c.city;
+  else if (is(/^state( (or )?(province|region|territory))*$/)) v = c.state;
+  else if (is(/^country( of residence)?$/)) v = c.country;
+  else if (is(/^(earliest |available |preferred |desired |possible )*start date$|^when (can|could) you start$|^date available( to start)?$/)) v = pref.startDate;
+  else if (is(/^(what is )?(your )?(current )?notice period$/)) v = pref.noticePeriod;
+  else if (is(/^(desired|expected) (annual )?(salary|compensation|pay)$|^(annual )?(salary|compensation) (expectations?|requirements?)$/)) v = pref.salaryExpectation;
+  else if (is(/^how did you (first )?(hear|learn|find out) about /)) v = pref.heardAbout;
+  else if (is(/^(are you )?(willing|open) to relocat(e|ing)( for this (role|position|job))?$/)) return pref.willingToRelocate === null ? null : yesNo(field, pref.willingToRelocate);
+  else if (is(/^are you (at least|over|above) (the age of )?18( years?)?( (of age|old|or older|of age or older|old or older))?$|^are you 18( years?)?( (of age|old))? or (older|over)$/)) return p.workAuthorization.over18 === null ? null : yesNo(field, p.workAuthorization.over18);
   else if (is(/^(current|most recent) (company|employer)$/)) v = p.employment[0]?.company ?? "";
   else if (is(/^(current|most recent) (job )?title$/)) v = p.employment[0]?.title ?? "";
   else return workStatus(field, p);
@@ -78,6 +104,7 @@ export interface Resolved { answers: Answers; askClaude: Field[]; askAlex: Field
 
 export function resolve(fields: Field[], known: Answers, profile: Profile, library: LibraryAnswer[], company: string): Resolved {
   const out: Resolved = { answers: {}, askClaude: [], askAlex: [] };
+  const form = fields.map((f) => norm(f.label));
   for (const field of fields) {
     const label = norm(field.label);
     const kept = known[field.key];
@@ -88,7 +115,7 @@ export function resolve(fields: Field[], known: Answers, profile: Profile, libra
       else if (field.required) out.askAlex.push(field);
       continue;
     }
-    const fact = fromProfile(field, profile);
+    const fact = fromProfile(field, profile, form);
     if (fact) { out.answers[field.key] = { value: fact, source: "profile", kind: "fact" }; continue; }
 
     const saved = library.find((a) => a.question_key === label && a.company === norm(company)) ?? library.find((a) => a.question_key === label && a.company === "");

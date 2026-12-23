@@ -15,13 +15,54 @@ describe("answers", () => {
     const r = solve([f("First Name"), f("Email"), f("LinkedIn Profile"), f("Resume/CV", { type: "file" }), f("Location (City)")]);
     expect(Object.values(r.answers).map((a) => a.value)).toEqual(["Sam", "sam@example.com", "https://www.linkedin.com/in/example", "resume", "Chicago, IL"]);
   });
+  it("fits the mailing address to however the form splits it", () => {
+    const values = (...labels: string[]) => Object.values(solve(labels.map((l) => f(l))).answers).map((a) => a.value);
+    expect(values("Address Line 1", "Address Line 2", "City", "State/Province", "ZIP / Postal Code", "Country")).toEqual(["100 Example St", "Apt 4", "Chicago", "IL", "60601", "United States"]);
+    expect(values("Street Address", "City", "Zip")).toEqual(["100 Example St, Apt 4", "Chicago", "60601"]);
+    expect(values("Mailing Address")).toEqual(["100 Example St, Apt 4, Chicago, IL 60601"]);
+    expect(values("Home address city", "Postcode")).toEqual(["Chicago", "60601"]);
+    const pickOne = (label: string, options: string[]) => solve([f(label, { type: "select", options })]).answers[label]?.value;
+    expect(pickOne("State", ["Indiana", "Illinois"])).toBe("Illinois");
+    expect(pickOne("State", ["IN - Indiana", "IL - Illinois"])).toBe("IL - Illinois");
+    expect(pickOne("Country", ["Canada", "United States of America"])).toBe("United States of America");
+    expect(pickOne("State", ["Indiana"])).toBeUndefined();
+  });
+  it("asks Alex, never Claude, for an address that is not in the profile", () => {
+    const p = profile(); Object.assign(p.contact, { address1: "", address2: "", zip: "" });
+    const r = solve([f("Address"), f("Address line 1"), f("Zip code"), f("Address line 2", { required: false })], [], p);
+    expect(r.answers).toEqual({}); expect(r.askClaude).toEqual([]); expect(r.askAlex).toHaveLength(3);
+    expect(isSensitive("How would you address technical debt?")).toBe(false);
+    expect(solve([f("Email Address")]).answers["Email Address"]!.value).toBe("sam@example.com");
+  });
+  it("uses the other common details only when they are filled in", () => {
+    const qs = [f("Are you at least 18 years of age?", yn), f("Are you willing to relocate?", yn), f("How did you hear about this job?"), f("Notice period"), f("Desired salary"), f("When can you start?"), f("Preferred name")];
+    expect(Object.keys(solve(qs).answers)).toEqual(["Preferred name"]);
+    const p = profile(); p.workAuthorization.over18 = true; p.contact.preferredName = "Sammy";
+    p.preferences = { willingToRelocate: false, heardAbout: "Company website", noticePeriod: "Two weeks", salaryExpectation: "100000", startDate: "February 1" };
+    expect(Object.values(solve(qs, [], p).answers).map((a) => a.value)).toEqual(["Yes", "No", "Company website", "Two weeks", "100000", "February 1", "Sammy"]);
+    expect(solve([f("Are you under 18?", yn)], [], p).answers).toEqual({});
+  });
+  it("keeps a profile saved before these details existed, and an old tab can't erase them", async () => {
+    await ready();
+    const old: any = profile(); for (const k of ["middleName", "preferredName", "address1", "address2", "zip"]) delete old.contact[k];
+    delete old.workAuthorization.over18; delete old.preferences.noticePeriod; delete old.preferences.heardAbout;
+    await env.DB.prepare("UPDATE profile SET value = ?").bind(JSON.stringify(old)).run();
+    const read = (await call("/profile")).body.profile;
+    expect(read.confirmed).toBe(true);
+    expect(read.value).toMatchObject(old);
+    expect(read.value.contact.zip).toBe("");
+    expect((await call("/profile", "PUT", profile())).status).toBe(200);
+    expect((await call("/profile", "PUT", old)).status).toBe(200);
+    expect((await call("/profile")).body.profile.value).toEqual(profile());
+    expect((await call("/profile", "PUT", null)).status).toBe(400);
+  });
   it("answers clear US work questions, and asks Alex about any other wording", () => {
     const value = (label: string, p = profile()) => solve([f(label, yn)], [], p).answers[label]?.value;
     expect(value("Are you legally authorized to work in the United States?")).toBe("Yes");
     expect(value("Will you now or in the future require sponsorship for a visa?")).toBe("No");
     expect(value("Are you authorized to work in the U.S. without sponsorship?")).toBe("Yes");
     for (const q of ["Are you authorized to work in Canada?", "Are you authorized to work in the country of this job?", "Are you not authorized to work in the United States?", "I will not require sponsorship"]) expect(value(q), q).toBeUndefined();
-    expect(value("Are you legally authorized to work in the United States?", { ...profile(), workAuthorization: { authorizedInUs: null, needsSponsorship: null } })).toBeUndefined();
+    expect(value("Are you legally authorized to work in the United States?", { ...profile(), workAuthorization: { authorizedInUs: null, needsSponsorship: null, over18: null } })).toBeUndefined();
   });
   it("never sends personal or legal questions to Claude", () => {
     const qs = ["Gender", "Are you a protected veteran?", "Do you have a disability?", "What is your desired salary?", "Have you been convicted of a felony?", "I agree to the privacy policy", "Have you previously worked for Beta?", "Do you have a non-compete?"];

@@ -67,6 +67,14 @@ it("Ashby-shaped form: yes/no buttons and no form element", async () => {
   expect(await page.evaluate(() => (window as any).sent)).toEqual({ name: "Sam", file: "resume.pdf", yes: "No" });
 });
 
+it("finds the state in a list that spells it out", async () => {
+  await page.setContent(`<form><label for="st">State</label><input id="st" role="combobox"><label for="c">Country</label><select id="c"><option value="">Choose</option><option>Canada</option><option>United States of America</option></select></form>
+    <script>st.oninput = () => { document.querySelector("[role=listbox]")?.remove(); const box = document.createElement("div"); box.setAttribute("role", "listbox");
+      for (const o of ["Tennessee", "Texas", "Utah"].filter((x) => x.toLowerCase().startsWith(st.value.toLowerCase()))) { const d = document.createElement("div"); d.setAttribute("role", "option"); d.textContent = o; d.onclick = () => { window.picked = o; box.remove(); }; box.append(d); } st.after(box); };</script>`);
+  expect(await fill(page, [], answers({ st: "TX", c: "United States" }), resume)).toEqual({ missing: [], problems: [] });
+  expect(await page.evaluate(() => [(window as any).picked, (document.getElementById("c") as HTMLSelectElement).value])).toEqual(["Texas", "United States of America"]);
+});
+
 describe("stops for a person", () => {
   it.each([
     ["a CAPTCHA box", '<form><iframe src="https://www.google.com/recaptcha/api2/anchor" width="304" height="78"></iframe></form>', "captcha"],

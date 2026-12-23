@@ -1,5 +1,5 @@
 import type { Env } from "./env";
-import { Profile, Settings, type Answers, type Field } from "./schema";
+import { completeProfile, Profile, Settings, type Answers, type Field } from "./schema";
 import { now } from "./util";
 
 export interface JobRow {
@@ -26,7 +26,7 @@ export async function saveSettings(env: Env, value: Settings) {
 
 export async function getProfile(env: Env): Promise<{ value: Profile; confirmed: boolean } | null> {
   const row = await env.DB.prepare("SELECT value, confirmed_at FROM profile WHERE id = 1").first<{ value: string; confirmed_at: number | null }>();
-  return row ? { value: Profile.parse(JSON.parse(row.value)), confirmed: row.confirmed_at !== null } : null;
+  return row ? { value: Profile.parse(completeProfile(JSON.parse(row.value))), confirmed: row.confirmed_at !== null } : null;
 }
 export async function saveProfile(env: Env, value: Profile, confirmed: boolean) {
   await env.DB.prepare("INSERT INTO profile (id, value, confirmed_at, updated_at) VALUES (1, ?1, ?2, ?3) ON CONFLICT (id) DO UPDATE SET value = ?1, confirmed_at = ?2, updated_at = ?3")

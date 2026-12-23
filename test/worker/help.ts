@@ -8,12 +8,12 @@ import { claim, finish } from "../../src/thinking";
 
 export const env = raw as unknown as Env;
 export const profile = (): Profile => ({
-  contact: { firstName: "Sam", lastName: "Rivera", email: "sam@example.com", phone: "312-555-0100", city: "Chicago", state: "IL", country: "United States", linkedin: "https://www.linkedin.com/in/example", github: "https://github.com/example", website: "" },
+  contact: { firstName: "Sam", middleName: "", lastName: "Rivera", preferredName: "", email: "sam@example.com", phone: "312-555-0100", address1: "100 Example St", address2: "Apt 4", city: "Chicago", state: "IL", zip: "60601", country: "United States", linkedin: "https://www.linkedin.com/in/example", github: "https://github.com/example", website: "" },
   summary: "Developer",
   employment: [{ company: "Acme", title: "Developer", location: "Chicago", start: "2022", end: "Present", highlights: ["Built billing services in C# and SQL Server", "Led a move from SVN to Git"] }],
   education: [], skills: ["C#", "TypeScript", "SQL"], projects: [], certifications: [],
-  workAuthorization: { authorizedInUs: true, needsSponsorship: false },
-  preferences: { salaryExpectation: "", startDate: "", willingToRelocate: null },
+  workAuthorization: { authorizedInUs: true, needsSponsorship: false, over18: null },
+  preferences: { salaryExpectation: "", startDate: "", noticePeriod: "", heardAbout: "", willingToRelocate: null },
 });
 export async function ready(settings: Partial<Settings> = {}) {
   await saveSettings(env, Settings.parse({ agentEnabled: true, titles: ["developer"], locations: ["Chicago"], ...settings }));
