@@ -1,0 +1,77 @@
+/** Read-only Gmail access. The agent has no permission to send, change or delete mail. */
+import { vaultDelete, vaultGet, vaultPut } from "./crypto";
+import type { Env } from "./env";
+import { getJson, htmlToText, MINUTE, now } from "./util";
+
+const SCOPE = "https://www.googleapis.com/auth/gmail.readonly";
+const callback = (origin: string) => `${origin}/jobs/api/gmail/callback`;
+
+export async function connectUrl(env: Env, origin: string): Promise<string> {
+  if (!env.GOOGLE_CLIENT_ID) throw new Error("GOOGLE_CLIENT_ID is not set");
+  const state = crypto.randomUUID() + crypto.randomUUID();
+  await env.DB.batch([
+    env.DB.prepare("DELETE FROM oauth_states WHERE expires_at < ?").bind(now()),
+    env.DB.prepare("INSERT INTO oauth_states (state, expires_at) VALUES (?, ?)").bind(state, now() + 10 * MINUTE),
+  ]);
+  return "https://accounts.google.com/o/oauth2/v2/auth?" + new URLSearchParams({ client_id: env.GOOGLE_CLIENT_ID, redirect_uri: callback(origin), response_type: "code", scope: SCOPE, access_type: "offline", prompt: "consent", state });
+}
+
+async function token(env: Env, params: Record<string, string>) {
+  const res = await fetch("https://oauth2.googleapis.com/token", { method: "POST", body: new URLSearchParams({ client_id: env.GOOGLE_CLIENT_ID ?? "", client_secret: env.GOOGLE_CLIENT_SECRET ?? "", ...params }) });
+  const body = await res.json<{ access_token?: string; refresh_token?: string; error?: string }>();
+  if (!res.ok || !body.access_token) throw new GmailError(body.error === "invalid_grant" ? "Gmail access has ended. Connect it again in Settings." : `Google answered: ${body.error ?? res.status}`);
+  return body;
+}
+export class GmailError extends Error {}
+
+export async function finishConnect(env: Env, origin: string, code: string, state: string) {
+  const ok = await env.DB.prepare("DELETE FROM oauth_states WHERE state = ? AND expires_at > ? RETURNING state").bind(state, now()).first();
+  if (!ok) throw new GmailError("This sign-in link has expired. Start again from Settings.");
+  const t = await token(env, { grant_type: "authorization_code", code, redirect_uri: callback(origin) });
+  if (!t.refresh_token) throw new GmailError("Google did not return lasting access. Remove the app from your Google account and connect again.");
+  await vaultPut(env, "gmail", t.refresh_token);
+}
+
+export async function disconnect(env: Env) {
+  const refresh = await vaultGet(env, "gmail").catch(() => null);
+  if (refresh) await fetch("https://oauth2.googleapis.com/revoke", { method: "POST", body: new URLSearchParams({ token: refresh }) }).catch(() => undefined);
+  await vaultDelete(env, "gmail");
+}
+
+export interface Mail { id: string; threadId: string; from: string; subject: string; receivedAt: number; text: string }
+interface Part { mimeType?: string; body?: { data?: string }; parts?: Part[] }
+
+const decode = (data: string) => new TextDecoder().decode(Uint8Array.from(atob(data.replace(/-/g, "+").replace(/_/g, "/")), (c) => c.charCodeAt(0)));
+export function bodyText(p: Part): string {
+  const find = (part: Part, type: string): string => (part.mimeType === type && part.body?.data ? decode(part.body.data) : (part.parts ?? []).map((x) => find(x, type)).filter(Boolean).join("\n"));
+  const html = find(p, "text/html");
+  // Keep links: job alerts are mostly links
+  return find(p, "text/plain") || htmlToText(html.replace(/<a\b[^>]*href="(https?:[^"]+)"[^>]*>([\s\S]*?)<\/a>/gi, "$2 ($1) "));
+}
+
+const ATS = ["greenhouse.io", "greenhouse-mail.io", "lever.co", "ashbyhq.com", "myworkday.com", "myworkdayjobs.com", "smartrecruiters.com", "icims.com", "jobvite.com", "workable.com", "workablemail.com", "recruitee.com", "linkedin.com", "hackerrankforwork.com", "codesignal.com"];
+const WORDS = ["application", "applying", "interview", "assessment", "candidacy", "candidate", "recruiter", "position", "opportunity", "\"next steps\"", "\"job offer\"", "\"offer letter\"", "role"];
+export const QUERY = `{from:(${ATS.join(" OR ")}) subject:(${WORDS.join(" OR ")})} -in:chats -in:sent -in:drafts`;
+
+export async function newMail(env: Env, sinceDays: number, isKnown: (ids: string[]) => Promise<Set<string>>, limit = 40): Promise<Mail[]> {
+  const refresh = await vaultGet(env, "gmail");
+  if (!refresh) return [];
+  const { access_token } = await token(env, { grant_type: "refresh_token", refresh_token: refresh });
+  const api = <T>(path: string) => getJson<T>(`https://gmail.googleapis.com/gmail/v1/users/me/${path}`, { headers: { Authorization: `Bearer ${access_token}` } });
+  const ids: string[] = [];
+  let pageToken = "";
+  do {
+    const page = await api<{ messages?: { id: string }[]; nextPageToken?: string }>("messages?" + new URLSearchParams({ q: `${QUERY} newer_than:${sinceDays}d`, maxResults: "100", ...(pageToken ? { pageToken } : {}) }));
+    ids.push(...(page.messages ?? []).map((m) => m.id));
+    pageToken = page.nextPageToken ?? "";
+  } while (pageToken && ids.length < 500);
+  const known = await isKnown(ids);
+  const out: Mail[] = [];
+  // Oldest first, so a confirmation is read before the rejection that follows it
+  for (const id of ids.filter((x) => !known.has(x)).reverse().slice(0, limit)) {
+    const m = await api<{ id: string; threadId: string; internalDate: string; payload: Part & { headers: { name: string; value: string }[] } }>(`messages/${id}?format=full`);
+    const header = (n: string) => m.payload.headers.find((h) => h.name.toLowerCase() === n)?.value ?? "";
+    out.push({ id: m.id, threadId: m.threadId, from: header("from"), subject: header("subject"), receivedAt: Number(m.internalDate), text: bodyText(m.payload).slice(0, 12_000) });
+  }
+  return out;
+}

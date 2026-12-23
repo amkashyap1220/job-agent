@@ -1,0 +1,38 @@
+<!doctype html><title>Developer at Beta</title>
+<!-- Shaped like a Greenhouse job board form: custom dropdowns, a hidden file input, a follow-up question -->
+<style>.visually-hidden{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0,0,0,0)} [role=listbox]{border:1px solid}</style>
+<h1>Developer</h1>
+<form id="application-form" novalidate>
+  <div class="field"><label id="fn-l" for="first_name">First Name<span aria-hidden="true">*</span></label><input id="first_name" aria-required="true" type="text"></div>
+  <div class="field"><label for="phone">Phone</label><input id="phone" type="tel"></div>
+  <div role="group" aria-labelledby="up"><div id="up" class="label">Resume/CV*</div><button type="button">Attach</button><label class="visually-hidden" for="resume">Attach</label><input class="visually-hidden" id="resume" type="file" accept=".pdf"></div>
+  <div class="field"><label id="q1-l" for="question_1">Are you authorized to work in the United States?*</label><input id="question_1" role="combobox" aria-required="true" aria-labelledby="q1-l" data-options="Yes|No"></div>
+  <div class="field"><label id="loc-l" for="candidate-location">Location (City)*</label><input id="candidate-location" role="combobox" aria-required="true" aria-labelledby="loc-l" data-options="Chicago, Illinois, United States|Chicago Heights, Illinois, United States"></div>
+  <div class="field"><label for="question_2">Why Beta?*</label><textarea id="question_2" aria-required="true"></textarea></div>
+  <div id="more"></div>
+  <textarea id="g-recaptcha-response" name="g-recaptcha-response" style="display:none"></textarea>
+  <button type="submit">Submit application</button>
+</form>
+<script>
+const picked = {};
+for (const input of document.querySelectorAll("[role=combobox]")) {
+  const show = () => {
+    input.parentElement.querySelector("[role=listbox]")?.remove();
+    const box = document.createElement("div"); box.setAttribute("role", "listbox");
+    for (const o of input.dataset.options.split("|").filter((x) => x.toLowerCase().startsWith(input.value.split(",")[0].toLowerCase()))) {
+      const d = document.createElement("div"); d.setAttribute("role", "option"); d.textContent = o;
+      d.onclick = () => { picked[input.id] = o; input.value = ""; box.remove(); if (input.id === "question_1" && o === "Yes" && !document.getElementById("question_3")) document.getElementById("more").innerHTML = '<label for="question_3">When can you start?*</label><input id="question_3" aria-required="true">'; };
+      box.append(d);
+    }
+    input.after(box);
+  };
+  input.onclick = show; input.oninput = show;
+}
+document.querySelector("form").onsubmit = (e) => {
+  e.preventDefault();
+  const empty = [...document.querySelectorAll("input[aria-required]:not([role]), textarea[aria-required]")].filter((x) => !x.value);
+  empty.forEach((x) => x.setAttribute("aria-invalid", "true"));
+  window.sent = { picked, name: first_name.value, phone: phone.value, file: resume.files[0]?.name, why: question_2.value, start: document.getElementById("question_3")?.value };
+  if (!empty.length) document.body.innerHTML = "<h1>Thank you for applying.</h1>";
+};
+</script>

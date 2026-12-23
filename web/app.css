@@ -1,0 +1,55 @@
+/* Colors and type match alexanderk.dev (src/styles/site.css there). Its fonts are served from the same domain. */
+@font-face { font-family: Newsreader; font-weight: 600; font-display: swap; src: url("/fonts/newsreader-display-600.woff2") format("woff2"); }
+@font-face { font-family: "Libre Franklin"; font-weight: 400; font-display: swap; src: url("/fonts/libre-franklin-400.woff2") format("woff2"); }
+@font-face { font-family: "Libre Franklin"; font-weight: 600; font-display: swap; src: url("/fonts/libre-franklin-600.woff2") format("woff2"); }
+:root {
+  --night: #0d0b09; --paper: #151412; --field: #1f1d1a; --soft: #23211d; --ink: #EDE9E1; --muted: #A39E94; --rule: #3A3732; --accent: #FF8A50; --good: #6FD39A; --bad: #ff9d94; --you: #ffd166;
+  --serif: Newsreader, Georgia, serif; --sans: "Libre Franklin", Arial, sans-serif;
+  color-scheme: dark;
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--night); color: var(--ink); font: 400 15px/1.5 var(--sans); }
+h1, h2, h3, p, ul, dl, dd { margin: 0; padding: 0; }
+ul { list-style: none; }
+h1 { font: 600 32px/1.15 var(--serif); }
+h2 { font: 600 20px/1.25 var(--serif); }
+h3 { font: 600 15px/1.4 var(--sans); }
+a { color: var(--ink); text-decoration-color: var(--accent); text-underline-offset: 3px; }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+button, input, select, textarea { font: inherit; color: inherit; }
+button, .btn { display: inline-flex; align-items: center; justify-content: center; min-height: 38px; padding: 6px 14px; border: 1px solid var(--rule); border-radius: 2px; background: var(--soft); cursor: pointer; text-decoration: none; white-space: nowrap; }
+button:hover, .btn:hover { border-color: var(--muted); }
+button.main { background: var(--accent); border-color: var(--accent); color: #1a0d05; font-weight: 600; }
+button.link { min-height: 0; padding: 0; border: 0; background: none; text-decoration: underline; text-decoration-color: var(--accent); text-underline-offset: 3px; white-space: normal; text-align: left; }
+button:disabled { opacity: .5; cursor: default; }
+input:not([type=checkbox], [type=radio], [type=file]), select, textarea { width: 100%; min-height: 38px; padding: 7px 10px; background: var(--field); border: 1px solid var(--rule); border-radius: 2px; }
+textarea { min-height: 96px; resize: vertical; }
+input[type=checkbox], input[type=radio] { width: 17px; height: 17px; margin: 0; accent-color: var(--accent); flex: none; }
+label { display: block; }
+label > span:first-child, .label { display: block; margin-bottom: 4px; font-weight: 600; }
+.check { display: flex; gap: 10px; align-items: center; }
+.muted { color: var(--muted); }
+.small { font-size: 13px; }
+.row { display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: center; }
+.between { justify-content: space-between; }
+.stack { display: grid; gap: 16px; grid-template-columns: minmax(0, 1fr); }
+.page { display: grid; gap: 28px; grid-template-columns: minmax(0, 1fr); }
+section { display: grid; gap: 14px; grid-template-columns: minmax(0, 1fr); }
+.list > li { padding: 14px 0; border-top: 1px solid var(--rule); }
+.list > li:last-child { border-bottom: 1px solid var(--rule); }
+.panel { background: var(--paper); border: 1px solid var(--rule); border-radius: 2px; padding: 18px; }
+.grid2 { display: grid; gap: 16px 24px; grid-template-columns: repeat(auto-fit, minmax(min(100%, 280px), 1fr)); }
+.scroll { overflow-x: auto; }
+table { width: 100%; border-collapse: collapse; }
+th, td { padding: 10px 14px 10px 0; text-align: left; vertical-align: top; border-bottom: 1px solid var(--rule); }
+th { font-weight: 600; color: var(--muted); font-size: 13px; white-space: nowrap; }
+th button { min-height: 0; padding: 0; border: 0; background: none; font-weight: 600; color: inherit; }
+.num { font-variant-numeric: tabular-nums; }
+.pre { white-space: pre-wrap; overflow-wrap: anywhere; }
+.status { white-space: nowrap; }
+.status::before { content: ""; display: inline-block; width: 8px; height: 8px; margin-right: 8px; border-radius: 50%; background: var(--muted); }
+.status.busy::before { background: none; border: 2px solid var(--muted); }
+.status.you::before { background: var(--you); }
+.status.good::before { background: var(--good); }
+.status.bad::before { background: var(--bad); }
+details summary { cursor: pointer; }

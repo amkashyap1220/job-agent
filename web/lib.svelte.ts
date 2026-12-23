@@ -1,0 +1,58 @@
+/** Talking to the Worker, moving between pages, and showing dates and statuses */
+export class ApiError extends Error {}
+
+export async function api<T = unknown>(path: string, method = "GET", data?: unknown): Promise<T> {
+  const form = data instanceof FormData;
+  const res = await fetch(`/jobs/api${path}`, {
+    method,
+    headers: { "X-Job-Agent": "1", ...(data !== undefined && !form ? { "Content-Type": "application/json" } : {}) },
+    body: data === undefined ? undefined : form ? data : JSON.stringify(data),
+    // When the login has ended, Access answers with a redirect to its login page
+    redirect: "manual",
+  }).catch(() => { throw new ApiError("No connection. Check your internet and try again."); });
+  if (res.type === "opaqueredirect" || res.status === 403) { location.reload(); throw new ApiError("You were signed out."); }
+  const out = await res.json().catch(() => ({ error: "The server sent something unreadable" }));
+  if (!res.ok) throw new ApiError(out.error ?? "Something went wrong");
+  return out as T;
+}
+
+const read = () => { const [path, query] = location.hash.replace(/^#\/?/, "").split("?"); const [page, id] = (path || "overview").split("/"); return { page: page!, id: id ?? "", query: new URLSearchParams(query) }; };
+export const route = $state({ now: read() });
+addEventListener("hashchange", () => { route.now = read(); scrollTo(0, 0); });
+
+export const toast = $state({ text: "", bad: false });
+let timer: ReturnType<typeof setTimeout>;
+export function say(text: string, bad = false) { toast.text = text; toast.bad = bad; clearTimeout(timer); timer = setTimeout(() => (toast.text = ""), bad ? 8000 : 4000); }
+
+/** Runs a change, then reloads what is on screen. Says so if it fails. */
+export async function act(work: () => Promise<unknown>, done = "", reload?: () => Promise<unknown>): Promise<boolean> {
+  try { await work(); if (done) say(done); await reload?.(); return true; } catch (e) { say((e as Error).message, true); return false; }
+}
+
+export const open = $state({ actions: 0 });
+
+const day = new Intl.DateTimeFormat("en-US", { month: "short", day: "numeric" });
+const dayTime = new Intl.DateTimeFormat("en-US", { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
+export const date = (t: number | null) => (t ? day.format(t) : "–");
+export const time = (t: number | null) => (t ? dayTime.format(t) : "–");
+export function ago(t: number | null) {
+  if (!t) return "never";
+  const m = Math.round((Date.now() - t) / 60000);
+  return m < 1 ? "just now" : m < 60 ? `${m} min ago` : m < 1440 ? `${Math.round(m / 60)} h ago` : date(t);
+}
+export function until(t: number) {
+  const m = Math.round((t - Date.now()) / 60000);
+  return m <= 1 ? "within a minute or two" : m < 60 ? `in ${m} min` : m < 1440 ? `in ${Math.round(m / 60)} h` : time(t);
+}
+
+export const STATUS: Record<string, { name: string; tone: "plain" | "busy" | "you" | "good" | "bad" }> = {
+  queued: { name: "Queued", tone: "busy" }, preparing: { name: "Preparing", tone: "busy" }, thinking: { name: "With Claude", tone: "busy" },
+  needs_input: { name: "Needs answers", tone: "you" }, awaiting_approval: { name: "Needs approval", tone: "you" }, approved: { name: "Approved", tone: "busy" },
+  submitting: { name: "Filling in", tone: "busy" }, filled: { name: "Filled in, not sent", tone: "you" }, manual: { name: "Apply yourself", tone: "you" }, unverified: { name: "Sent? Check", tone: "you" },
+  submitted: { name: "Applied", tone: "plain" }, assessment: { name: "Assessment", tone: "good" }, interview: { name: "Interview", tone: "good" }, offer: { name: "Offer", tone: "good" },
+  rejected: { name: "Rejected", tone: "bad" }, withdrawn: { name: "Withdrawn", tone: "plain" }, failed: { name: "Failed", tone: "bad" },
+};
+export const pay = (lo: number | null, hi: number | null) => (lo || hi ? [lo, hi].filter(Boolean).map((n) => `$${Math.round(n! / 1000)}k`).join(" to ") : "");
+export const KIND: Record<string, string> = { greenhouse: "Greenhouse", lever: "Lever", ashby: "Ashby", smartrecruiters: "SmartRecruiters", recruitee: "Recruitee", workday: "Workday", manual: "Added by you", alert: "Job alert" };
+/** Only ever link to web pages: these addresses come from job sites and email */
+export const safe = (url: string) => (/^https?:\/\//i.test(url) ? url : undefined);

@@ -1,0 +1,7 @@
+# Copy to .dev.vars for local work. Never commit .dev.vars.
+DEV_LOGIN=you@example.com
+ALLOWED_EMAIL=you@example.com
+MASTER_KEY=run: openssl rand -base64 32
+ANTHROPIC_API_KEY=
+GOOGLE_CLIENT_ID=
+GOOGLE_CLIENT_SECRET=
