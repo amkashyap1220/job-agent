@@ -30,7 +30,7 @@ Set each with `npx wrangler secret put NAME`, or in the Cloudflare dashboard:
 
 In [Google Cloud](https://console.cloud.google.com/), create a project, turn on the Gmail API, and set up the Google Auth Platform. If Google offers the **Personal** mode, choose it: it only lets in the account that made the project, needs no review, and access doesn't expire after 7 days the way it does for an app in testing.
 
-Create an OAuth client of type Web application with the redirect address `https://alexanderk.dev/private/jobs/api/gmail/callback`. Add the two values as Worker secrets, then press Connect Gmail in Settings.
+Create an OAuth client of type Web application with the redirect address `https://alexanderk.dev/private/jobs/api/gmail/callback`. Add the two values as Worker secrets, then press Connect Gmail in Settings. The first pass goes back two months and adds the applications you sent yourself. It keeps running while the agent is off. The hourly Claude task reads the emails, 10 at a time.
 
 ## 5. The scheduled Claude task
 

@@ -4,7 +4,7 @@
   interface L { id: number; at: number; actor: string; event: string; detail: string; level: string; application_id: number | null }
   interface A { log: L[]; runs: { id: number; task: string; status: string; summary: string | null; error: string | null; started_at: number }[]; thinking: { kind: string; status: string; n: number; oldest: number }[] }
   const TASK: Record<string, string> = { discovery: "Job search", boards: "Career site search", email: "Email check", apply: "Applications", api: "Claude API" };
-  const WORK: Record<string, string> = { score: "jobs to score", answer: "applications to answer", email: "emails to read", profile: "resume to read", boards: "search for career sites" };
+  const WORK: Record<string, string> = { score: "jobs to score", answer: "applications to answer", email: "emails to read", import: "batches of older emails to read", profile: "resume to read", boards: "search for career sites" };
   let more = $state.raw<L[]>([]), onlyErrors = $state(false);
 </script>
 <Load load={() => { more = []; return api<A>("/activity"); }}>

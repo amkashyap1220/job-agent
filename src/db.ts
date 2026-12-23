@@ -10,7 +10,7 @@ export interface JobRow {
 }
 export interface AppRow {
   id: number; job_id: number; resume_id: number | null; status: string; last_step: string | null; fields: string; answers: string;
-  live: number; approved_at: number | null; submit_intent_at: number | null; submitted_at: number | null; screenshot_key: string | null;
+  live: number; approved_at: number | null; submit_intent_at: number | null; submitted_at: number | null; by_hand: number; screenshot_key: string | null;
   attempts: number; next_attempt_at: number; error: string | null; created_at: number; updated_at: number;
 }
 export interface ResumeRow { id: number; label: string; file_name: string; r2_key: string; size: number; is_default: number }
@@ -52,7 +52,7 @@ export async function closeActions(env: Env, applicationId: number, kinds?: stri
     .bind(now(), applicationId, ...(kinds ?? [])).run();
 }
 
-const COLUMNS = ["resume_id", "last_step", "fields", "answers", "live", "approved_at", "submitted_at", "screenshot_key", "attempts", "next_attempt_at", "error"] as const;
+const COLUMNS = ["resume_id", "last_step", "fields", "answers", "live", "approved_at", "submitted_at", "screenshot_key", "attempts", "next_attempt_at", "error", "by_hand"] as const;
 type Changes = Partial<Record<(typeof COLUMNS)[number], string | number | null>>;
 
 export async function updateApp(env: Env, id: number, changes: Changes) {
@@ -62,7 +62,7 @@ export async function updateApp(env: Env, id: number, changes: Changes) {
 }
 
 /** Moves an application to a new status only if it still has the status we think it has */
-export async function moveApp(env: Env, id: number, from: string | string[], to: string, note = "", changes: Changes = {}, actor = "agent"): Promise<boolean> {
+export async function moveApp(env: Env, id: number, from: string | string[], to: string, note = "", changes: Changes = {}, actor = "agent", at = now()): Promise<boolean> {
   const froms = Array.isArray(from) ? from : [from];
   const before = await env.DB.prepare("SELECT status FROM applications WHERE id = ?").bind(id).first<{ status: string }>();
   if (!before || !froms.includes(before.status)) return false;
@@ -71,7 +71,7 @@ export async function moveApp(env: Env, id: number, from: string | string[], to:
     .bind(to, now(), ...cols.map((c) => changes[c] ?? null), id, before.status).run();
   if (!res.meta.changes) return false;
   await env.DB.prepare("INSERT INTO application_events (application_id, from_status, to_status, note, at) VALUES (?, ?, ?, ?, ?)")
-    .bind(id, before.status, to, note || null, now()).run();
+    .bind(id, before.status, to, note || null, at).run();
   await log(env, `application ${to.replace(/_/g, " ")}`, note, { applicationId: id, actor, level: to === "failed" ? "error" : "info" });
   return true;
 }

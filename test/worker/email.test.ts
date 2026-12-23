@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { ai } from "../../src/ai";
+import { addApplied } from "../../src/applied";
 import { vaultPut } from "../../src/crypto";
 import { moveApp } from "../../src/db";
 import { bodyText, connectUrl, finishConnect } from "../../src/gmail";
@@ -11,11 +12,11 @@ import { actions, answerNext, call, env, job, ready, status, web } from "./help"
 
 const applied = async () => { const r = await queueApplication(env, await job(), "agent") as { id: number }; await moveApp(env, r.id, "queued", "submitted", "", { submitted_at: 1 }); return r.id; };
 const text = "Unfortunately we are moving forward with other candidates.";
-const mail = async (apps: number[], body = text) => {
-  await env.DB.prepare("INSERT INTO emails (id, thread_id, sender, subject, received_at, kind, created_at) VALUES ('m1', 't1', 'hr@beta.example', 'Your application', 5, 'unread', 1)").run();
-  await think(env, "email", "m1", { subject: "Your application", text: body, applications: apps.map((id) => ({ id })) });
+const mail = async (_apps: number[] = [], body = text) => {
+  await env.DB.prepare("INSERT INTO emails (id, thread_id, sender, subject, received_at, kind, created_at) VALUES ('m1', 't1', 'hr@beta.example', 'Your application', ?, 'unread', 1)").bind(Date.now()).run();
+  await think(env, "email", "m1", { subject: "Your application", text: body });
 };
-const reading = (o: object) => ({ kind: "rejection", applicationId: null, confidence: "high", evidence: text, summary: "They said no.", needsReply: false, suggestedReply: "", jobs: [], ...o });
+const reading = (o: object) => ({ kind: "rejection", applicationId: null, confidence: "high", evidence: text, summary: "They said no.", needsReply: false, suggestedReply: "", jobs: [], candidateApplied: true, company: "", role: "", ...o });
 
 describe("email", () => {
   it("updates the status on clear evidence", async () => {
@@ -31,9 +32,9 @@ describe("email", () => {
     expect(await status(id)).toBe("submitted"); expect(await actions("status_check")).toHaveLength(1);
   });
   it("ignores an application Claude was not offered", async () => {
-    await ready(); const id = await applied(); await mail([]);
+    await ready(); const id = await applied(); await env.DB.prepare("UPDATE applications SET status = 'withdrawn'").run(); await mail();
     await answerNext(reading({ applicationId: id }));
-    expect(await status(id)).toBe("submitted");
+    expect(await status(id)).toBe("withdrawn");
   });
   it("always tells Alex about an interview, with a draft and no reply sent", async () => {
     await ready(); const id = await applied(); await mail([id], "Can we talk on Tuesday?");
@@ -63,6 +64,116 @@ describe("email", () => {
     await expect(finishConnect(env, "https://alexanderk.dev", "code", "wrong")).rejects.toThrow();
     await finishConnect(env, "https://alexanderk.dev", "code", state);
     await expect(finishConnect(env, "https://alexanderk.dev", "code", state)).rejects.toThrow();
+  });
+});
+
+describe("applications Alex sent without the agent", () => {
+  const DAY = 86_400_000;
+  /** A Gmail inbox. Each email: days ago, sender, subject, text */
+  const inbox = (mails: [number, string, string, string][]) => {
+    const asked: string[] = [], b = (s: string) => btoa(s).replace(/\+/g, "-").replace(/\//g, "_");
+    vi.stubGlobal("fetch", vi.fn(async (input: any) => {
+      const url = new URL(String(input.url ?? input));
+      if (url.host === "oauth2.googleapis.com") return Response.json({ access_token: "a" });
+      const id = url.pathname.match(/messages\/m(\d+)$/)?.[1];
+      if (id) { const [ago, from, subject, body] = mails[Number(id)]!; return Response.json({ id: `m${id}`, threadId: `t${id}`, internalDate: String(Date.now() - ago * DAY), payload: { mimeType: "text/plain", headers: [{ name: "From", value: from }, { name: "Subject", value: subject }], body: { data: b(body) } } }); }
+      const q = url.searchParams.get("q")!; asked.push(q);
+      const after = Number(q.match(/after:(\d+)/)![1]) * 1000;
+      const hits = mails.map((m, i) => ({ id: `m${i}`, at: Date.now() - m[0] * DAY })).filter((m) => m.at > after).sort((x, y) => y.at - x.at);   // newest first, like Gmail
+      const from = Number(url.searchParams.get("pageToken") ?? 0);
+      return Response.json({ messages: hits.slice(from, from + 100).map(({ id }) => ({ id })), ...(hits.length > from + 100 ? { nextPageToken: String(from + 100) } : {}) });
+    }));
+    return asked;
+  };
+  const connect = async (mails: [number, string, string, string][]) => { await ready({ agentEnabled: false }); await vaultPut(env, "gmail", "r"); return inbox(mails); };
+  const read = (o: object) => { const { suggestedReply: _s, jobs: _j, ...r } = reading({ kind: "confirmation", ...o }); return r; };
+  const apps = async () => (await env.DB.prepare("SELECT a.id, a.status, a.by_hand, a.submitted_at, j.company, j.title FROM applications a JOIN jobs j ON j.id = a.job_id ORDER BY a.id").all<any>()).results;
+  const ago = (t: number) => Math.round((Date.now() - t) / DAY);
+  const T = "Thank you for applying to Beta for the Developer role.", NO = "We will not move forward with your application at Beta for Developer.";
+
+  it("goes back two months, reads everything in batches, and then only looks at new mail", async () => {
+    const asked = await connect([[70, "x@beta.example", "Too old", T], ...Array.from({ length: 130 }, (_, i): [number, string, string, string] => [1 + (i % 59), "x@beta.example", `Mail ${i}`, T])]);
+    for (let i = 0; i < 4; i++) await tick(env);
+    const n = async () => (await env.DB.prepare("SELECT COUNT(*) AS n FROM emails").first<any>()).n;
+    expect(await n()).toBe(130);
+    expect(await env.DB.prepare("SELECT imported, behind FROM mail_sync").first()).toEqual({ imported: 1, behind: 0 });
+    expect((await env.DB.prepare("SELECT COUNT(*) AS n FROM thinking WHERE kind = 'import'").first<any>()).n).toBe(13);
+    expect((await call("/settings")).body.mail).toEqual({ imported: true, found: 130, unread: 130 });
+    await tick(env);   // caught up: from now on every 15 minutes
+    const before = asked.length; await tick(env); expect(asked).toHaveLength(before);
+    expect(ago(Number(asked.at(-1)!.match(/after:(\d+)/)![1]) * 1000)).toBe(2);
+    expect(await n()).toBe(130);
+  });
+  it("adds an application, then follows its later emails, without old to-dos", async () => {
+    await connect([[50, "no-reply@beta.example", "Thanks for applying", T], [40, "hr@beta.example", "Interview", "Beta would like to talk about the Developer role."], [30, "hr@beta.example", "Update", NO]]);
+    await tick(env);
+    const { problem } = await answerNext({ readings: [
+      read({ emailId: "m0", company: "Beta", role: "Developer", evidence: T }), read({ emailId: "m1", kind: "interview", company: "Beta", role: "Developer", evidence: "Beta would like to talk about the Developer role." }), read({ emailId: "m2", kind: "rejection", company: "Beta", role: "Developer", evidence: NO })] });
+    expect(problem).toBeNull();
+    const [a, ...more] = await apps();
+    expect(more).toEqual([]);
+    expect(a).toMatchObject({ company: "Beta", title: "Developer", status: "rejected", by_hand: 1 }); expect(ago(a.submitted_at)).toBe(50);
+    const seen = (await call(`/applications/${a.id}`)).body;
+    expect(seen.events.map((e: any) => [e.to_status, ago(e.at)])).toEqual([["submitted", 50], ["interview", 40], ["rejected", 30]]);
+    expect(seen.emails).toHaveLength(3);
+    expect(await actions()).toEqual([]);
+  });
+  it("gets the same result when the rejection is read before the confirmation", async () => {
+    await connect([[50, "a@beta.example", "Thanks", T], [30, "a@beta.example", "Update", NO]]); await tick(env);
+    const input = JSON.parse((await env.DB.prepare("SELECT input FROM thinking").first<any>()).input); input.emails.reverse();
+    await env.DB.prepare("UPDATE thinking SET input = ?").bind(JSON.stringify(input)).run();
+    await answerNext({ readings: [read({ emailId: "m0", company: "Beta", role: "Developer", evidence: T }), read({ emailId: "m1", kind: "rejection", company: "Beta", role: "Developer", evidence: NO })] });
+    const [a, ...more] = await apps(); expect(more).toEqual([]);
+    expect(a.status).toBe("rejected"); expect(ago(a.submitted_at)).toBe(50);
+  });
+  it("adds nothing on weak evidence, made-up names, or a recruiter's first contact", async () => {
+    await connect([[20, "a@x.example", "One", T], [20, "a@x.example", "Two", T], [20, "a@x.example", "Three", T]]); await tick(env);
+    await answerNext({ readings: [read({ emailId: "m0", company: "Beta", role: "Developer", evidence: T, confidence: "medium" }), read({ emailId: "m1", company: "Gamma", role: "Developer", evidence: T }), read({ emailId: "m2", kind: "interview", company: "Beta", role: "Developer", evidence: T, candidateApplied: false })] });
+    expect(await apps()).toEqual([]);
+    const [item, ...more] = await actions(); expect(more).toEqual([]);
+    expect(item.title).toBe("Did you apply here? Developer at Beta");
+    expect((await call(`/actions/${item.id}/add`, "POST", {})).status).toBe(200);
+    expect(await apps()).toMatchObject([{ company: "Beta", status: "submitted", by_hand: 1 }]); expect(await actions()).toEqual([]);
+  });
+  it("sends back an answer that skips an email", async () => {
+    await connect([[20, "a@x.example", "One", T]]); await tick(env);
+    expect((await answerNext({ readings: [] })).problem).toMatch(/m0/);
+  });
+  it("tells Alex about a recent interview request", async () => {
+    const hi = "Beta would like to interview you for Developer.";
+    await connect([[3, "a@beta.example", "Hello", hi]]); await tick(env);
+    await answerNext({ readings: [read({ emailId: "m0", kind: "interview", company: "Beta", role: "Developer", evidence: hi })] });
+    expect(await apps()).toMatchObject([{ status: "interview" }]); expect(await actions("interview")).toHaveLength(1);
+  });
+  it("counts them when checking for repeats, also with a shortened or missing title", async () => {
+    await ready();
+    const add = (company: string, role: string) => addApplied(env, { company, role, status: "submitted", at: 1, url: "", note: "" });
+    const seen = await job({ company: "Beta Inc.", title: "Developer", fingerprint: "beta|developer" });
+    await add("Beta", "Developer"); await add("Gamma", "");
+    expect((await env.DB.prepare("SELECT status FROM jobs WHERE id = ?").bind(seen).first<any>()).status).toBe("duplicate");
+    for (const [print, blocked] of [["beta|developer", true], ["beta|developer billing", true], ["beta|designer", false], ["gamma|anything", true], ["betamax|developer", false]] as const) {
+      const r = await queueApplication(env, await job({ fingerprint: print }), "agent");
+      expect("reason" in r, print).toBe(blocked);
+    }
+  });
+  it("stops the agent's own application when Alex has already sent one", async () => {
+    await connect([[2, "a@beta.example", "Thanks", T]]);
+    const r = await queueApplication(env, await job({ title: "Developer", fingerprint: "beta|developer" }), "agent") as { id: number };
+    await env.DB.prepare("UPDATE applications SET status = 'awaiting_approval'").run(); await tick(env);
+    await answerNext({ readings: [read({ emailId: "m0", company: "Beta", role: "Developer", evidence: T })] });
+    expect(await apps()).toMatchObject([{ id: r.id, status: "submitted", by_hand: 1 }]);
+  });
+  it("fills in the position when a later email names it", async () => {
+    const t = "Thank you for applying to Beta."; await connect([[20, "a@beta.example", "Thanks", t], [10, "a@beta.example", "Update", NO]]); await tick(env);
+    await answerNext({ readings: [read({ emailId: "m0", company: "Beta", evidence: t }), read({ emailId: "m1", kind: "rejection", company: "Beta", role: "Developer", evidence: NO })] });
+    expect(await apps()).toMatchObject([{ title: "Developer", status: "rejected" }]);
+  });
+  it("asks which one when two applications could fit", async () => {
+    await connect([[5, "a@beta.example", "Update", "Beta will not move forward."]]);
+    for (const role of ["Developer", "Designer"]) await addApplied(env, { company: "Beta", role, status: "submitted", at: 1, url: "", note: "" });
+    await tick(env); await answerNext({ readings: [read({ emailId: "m0", kind: "rejection", company: "Beta", evidence: "Beta will not move forward." })] });
+    expect((await apps()).map((a) => a.status)).toEqual(["submitted", "submitted"]);
+    expect((await actions("status_check"))[0].title).toMatch(/^Which application/);
   });
 });
 

@@ -52,6 +52,6 @@ export const STATUS: Record<string, { name: string; tone: "plain" | "busy" | "yo
   rejected: { name: "Rejected", tone: "bad" }, withdrawn: { name: "Withdrawn", tone: "plain" }, failed: { name: "Failed", tone: "bad" },
 };
 export const pay = (lo: number | null, hi: number | null) => (lo || hi ? [lo, hi].filter(Boolean).map((n) => `$${Math.round(n! / 1000)}k`).join(" to ") : "");
-export const KIND: Record<string, string> = { greenhouse: "Greenhouse", lever: "Lever", ashby: "Ashby", smartrecruiters: "SmartRecruiters", recruitee: "Recruitee", workday: "Workday", manual: "Added by you", alert: "Job alert" };
+export const KIND: Record<string, string> = { greenhouse: "Greenhouse", lever: "Lever", ashby: "Ashby", smartrecruiters: "SmartRecruiters", recruitee: "Recruitee", workday: "Workday", manual: "Added by you", alert: "Job alert", email: "Found in your email" };
 /** Only ever link to web pages: these addresses come from job sites and email */
 export const safe = (url: string) => (/^https?:\/\//i.test(url) ? url : undefined);

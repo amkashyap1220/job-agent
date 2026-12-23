@@ -6,7 +6,7 @@
   import { act, api, safe, STATUS, time } from "../lib.svelte";
   import type { Answers, Assessment, Field } from "../../src/schema";
   let { id }: { id: string } = $props();
-  interface D { app: { id: number; status: string; error: string | null; screenshot_key: string | null; submit_intent_at: number | null; updated_at: number; fields: Field[]; answers: Answers }; job: { company: string; title: string; location: string; url: string; score: number | null; assessment: Assessment | null }; events: { to_status: string; note: string | null; at: number }[]; emails: { id: string; thread_id: string; sender: string; subject: string; received_at: number; summary: string }[]; actions: { id: number; title: string }[]; sends: boolean }
+  interface D { app: { id: number; status: string; error: string | null; screenshot_key: string | null; submit_intent_at: number | null; by_hand: number; updated_at: number; fields: Field[]; answers: Answers }; job: { kind: string; company: string; title: string; location: string; url: string; score: number | null; assessment: Assessment | null }; events: { to_status: string; note: string | null; at: number }[]; emails: { id: string; thread_id: string; sender: string; subject: string; received_at: number; summary: string }[]; actions: { id: number; title: string }[]; sends: boolean }
   const FROM: Record<string, string> = { profile: "From your profile", library: "You approved this before", ai: "Written by Claude", user: "Your answer", resume: "Your resume file" };
   const edits = $state<Record<string, string | string[]>>({});
   let remember = $state(true), status = $state(""), busy = $state(false);
@@ -19,7 +19,7 @@
     <div class="page">
       <header class="stack"><p><a href="#/applications">All applications</a></p>
         <div><h1>{job.title}</h1><p>{job.company}{#if job.location}<span class="muted">, {job.location}</span>{/if}</p></div>
-        <div class="row"><Status value={app.status} />{#if safe(job.url)}<a href={safe(job.url)} target="_blank" rel="noreferrer">Job page</a>{/if}</div>
+        <div class="row"><Status value={app.status} />{#if safe(job.url)}<a href={safe(job.url)} target="_blank" rel="noreferrer">{job.kind === "email" ? "Open in Gmail" : "Job page"}</a>{/if}{#if app.by_hand}<span class="muted">Applied yourself</span>{/if}</div>
         {#if app.error}<p class="muted">{app.error}</p>{/if}
         {#if actions.length}<p><a href="#/actions">{actions.length} open {actions.length === 1 ? "item" : "items"} about this application</a></p>{/if}
       </header>

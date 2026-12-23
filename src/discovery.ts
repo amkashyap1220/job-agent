@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { alreadyApplied } from "./applied";
 import { getJob, getProfile, getSettings, log, type JobRow } from "./db";
 import type { Env } from "./env";
 import { ruledOut, scoreInput, titleMatches } from "./matching";
@@ -67,6 +68,8 @@ export async function queueScoring(env: Env): Promise<number> {
   const { results } = await env.DB.prepare("SELECT * FROM jobs WHERE status = 'new' ORDER BY priority DESC, found_at DESC, id DESC LIMIT ?").bind(Math.max(0, s.maxScoredPerDay - today!.n)).all<JobRow>();
   let queued = 0;
   for (const job of results) {
+    const repeat = job.priority ? null : await alreadyApplied(env, job);
+    if (repeat) { await env.DB.prepare("UPDATE jobs SET status = 'duplicate', reason = ? WHERE id = ?").bind(repeat, job.id).run(); continue; }
     if (!job.description) {
       const src = job.source_id ? await env.DB.prepare("SELECT token FROM sources WHERE id = ?").bind(job.source_id).first<{ token: string }>() : null;
       const describe = SOURCES[job.kind as SourceKind]?.describe;

@@ -51,27 +51,32 @@ export function bodyText(p: Part): string {
 
 const ATS = ["greenhouse.io", "greenhouse-mail.io", "lever.co", "ashbyhq.com", "myworkday.com", "myworkdayjobs.com", "smartrecruiters.com", "icims.com", "jobvite.com", "workable.com", "workablemail.com", "recruitee.com", "linkedin.com", "hackerrankforwork.com", "codesignal.com"];
 const WORDS = ["application", "applying", "interview", "assessment", "candidacy", "candidate", "recruiter", "position", "opportunity", "\"next steps\"", "\"job offer\"", "\"offer letter\"", "role"];
-export const QUERY = `{from:(${ATS.join(" OR ")}) subject:(${WORDS.join(" OR ")})} -in:chats -in:sent -in:drafts`;
+const PHRASES = ["\"thank you for applying\"", "\"thanks for applying\"", "\"your application\"", "\"your recent application\"", "\"your candidacy\"", "\"you applied\"", "\"application was sent\""];
+const REST = "-in:chats -in:sent -in:drafts";
+export const QUERY = `{from:(${ATS.join(" OR ")}) subject:(${WORDS.join(" OR ")}) ${PHRASES.join(" ")}} ${REST}`;
+/** For the first pass: old job ads are of no use, so mail from job sites counts only if it speaks of an application */
+export const IMPORT_QUERY = `{from:(${ATS.filter((d) => d !== "linkedin.com").join(" OR ")}) subject:(${WORDS.filter((w) => !["position", "opportunity", "role"].includes(w)).join(" OR ")}) ${PHRASES.join(" ")}} -from:(jobalerts-noreply@linkedin.com OR alert@indeed.com) -subject:"job alert" ${REST}`;
 
-export async function newMail(env: Env, sinceDays: number, isKnown: (ids: string[]) => Promise<Set<string>>, limit = 40): Promise<Mail[]> {
+/** Mail since a time, oldest first, and how many more there are */
+export async function newMail(env: Env, query: string, since: number, isKnown: (ids: string[]) => Promise<Set<string>>, limit = 40): Promise<{ mail: Mail[]; left: number }> {
   const refresh = await vaultGet(env, "gmail");
-  if (!refresh) return [];
+  if (!refresh) throw new GmailError("Gmail is not connected");
   const { access_token } = await token(env, { grant_type: "refresh_token", refresh_token: refresh });
   const api = <T>(path: string) => getJson<T>(`https://gmail.googleapis.com/gmail/v1/users/me/${path}`, { headers: { Authorization: `Bearer ${access_token}` } });
   const ids: string[] = [];
   let pageToken = "";
   do {
-    const page = await api<{ messages?: { id: string }[]; nextPageToken?: string }>("messages?" + new URLSearchParams({ q: `${QUERY} newer_than:${sinceDays}d`, maxResults: "100", ...(pageToken ? { pageToken } : {}) }));
+    const page = await api<{ messages?: { id: string }[]; nextPageToken?: string }>("messages?" + new URLSearchParams({ q: `${query} after:${Math.floor(since / 1000)}`, maxResults: "100", ...(pageToken ? { pageToken } : {}) }));
     ids.push(...(page.messages ?? []).map((m) => m.id));
     pageToken = page.nextPageToken ?? "";
-  } while (pageToken && ids.length < 500);
-  const known = await isKnown(ids);
+  } while (pageToken && ids.length < 3000);
+  const known = await isKnown(ids), fresh = ids.filter((x) => !known.has(x)).reverse();
   const out: Mail[] = [];
   // Oldest first, so a confirmation is read before the rejection that follows it
-  for (const id of ids.filter((x) => !known.has(x)).reverse().slice(0, limit)) {
+  for (const id of fresh.slice(0, limit)) {
     const m = await api<{ id: string; threadId: string; internalDate: string; payload: Part & { headers: { name: string; value: string }[] } }>(`messages/${id}?format=full`);
     const header = (n: string) => m.payload.headers.find((h) => h.name.toLowerCase() === n)?.value ?? "";
     out.push({ id: m.id, threadId: m.threadId, from: header("from"), subject: header("subject"), receivedAt: Number(m.internalDate), text: bodyText(m.payload).slice(0, 12_000) });
   }
-  return out;
+  return { mail: out, left: fresh.length - out.length };
 }

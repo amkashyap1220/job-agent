@@ -32,6 +32,7 @@ GitHub Actions only tests and deploys. It is not the scheduler: its timers can s
 
 - **Nothing is made up.** Every claim from Claude needs words copied from the profile, and code checks they are there. Questions about identity, legal status, pay and consent never go to Claude.
 - **Nothing is sent without permission.** `approved_at` is set only by you, or by the "Only ask when an answer is new" setting, which needs every answer to have been approved before.
+- **Applications you send yourself count too.** The first Gmail pass goes back two months. An application is added only when the email itself shows you applied and names the company; anything less clear becomes a question.
 - **Nothing is sent twice.** One application per job (a database constraint), a check for the same company and title, and `submit_intent_at`, which is saved before submit is pressed and never cleared once data may have left the browser.
 - **Employers never get an automatic reply.** Gmail access is read only.
 - **Everything is logged.** The audit log can't be edited or deleted, by database trigger.

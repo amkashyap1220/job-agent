@@ -3,6 +3,7 @@ import { z } from "zod";
 import { spentThisMonth } from "./ai";
 import { fit } from "./answers";
 import { vaultDelete, vaultHas, vaultPut } from "./crypto";
+import { addApplied } from "./applied";
 import { closeActions, getApp, getJob, getProfile, getSettings, log, moveApp, parseAnswers, parseFields, saveProfile, saveSettings, updateApp, type AppRow, type ResumeRow } from "./db";
 import { addJob, addSource, UserError } from "./discovery";
 import type { Env } from "./env";
@@ -27,7 +28,7 @@ const body = async <S extends z.ZodType>(c: Ctx, schema: S): Promise<z.infer<S>>
 const all = async (env: Env, sql: string, ...args: unknown[]) => (await env.DB.prepare(sql).bind(...args).all()).results;
 const count = async (env: Env, sql: string, ...args: unknown[]) => (await env.DB.prepare(sql).bind(...args).first<{ n: number }>())!.n;
 const Value = z.union([z.string().trim().min(1).max(10_000), z.array(z.string()).min(1)]);
-const APPLICATIONS = `SELECT a.id, a.status, a.created_at, a.updated_at, a.submitted_at, a.error, a.last_step, j.id AS job_id, j.company, j.title, j.location, j.score, j.url, j.kind, r.label AS resume
+const APPLICATIONS = `SELECT a.id, a.status, a.created_at, a.updated_at, a.submitted_at, a.error, a.last_step, a.by_hand, j.id AS job_id, j.company, j.title, j.location, j.score, j.url, j.kind, r.label AS resume
   FROM applications a JOIN jobs j ON j.id = a.job_id LEFT JOIN resumes r ON r.id = a.resume_id`;
 
 const needApp = async (c: Ctx): Promise<AppRow> => (await getApp(c.env, c.id)) ?? bad("That application no longer exists");
@@ -115,7 +116,7 @@ const routes: [string, RegExp, Handler][] = [
     if (app.status === "submitting") bad("The agent is filling in this form right now. Wait a minute.");
     if (app.status === status) return;
     const sent = status !== "withdrawn" && status !== "manual";
-    await moveApp(c.env, app.id, app.status, status, "Set by you", sent && !app.submitted_at ? { submitted_at: now() } : {}, c.actor);
+    await moveApp(c.env, app.id, app.status, status, "Set by you", { ...(sent && !app.submitted_at ? { submitted_at: now() } : {}), ...(sent && app.status === "manual" ? { by_hand: 1 } : {}) }, c.actor);
     await closeActions(c.env, app.id);
   }],
   ["GET", /^\/applications\/(\d+)\/screenshot$/, async (c) => {
@@ -142,6 +143,17 @@ const routes: [string, RegExp, Handler][] = [
     if (item && ["question", "approval"].includes(item.kind) && item.application_id) bad("Answer it, or withdraw the application instead");
     await c.env.DB.prepare("UPDATE action_items SET status = 'done', resolved_at = ? WHERE id = ?").bind(now(), c.id).run();
   }],
+  // Alex confirms an application that was found in an email
+  ["POST", /^\/actions\/(\d+)\/add$/, async (c) => {
+    const item = await c.env.DB.prepare("SELECT payload, detail, email_id FROM action_items WHERE id = ? AND kind = 'status_check' AND status = 'open'").bind(c.id).first<{ payload: string; detail: string | null; email_id: string }>();
+    const { add, url } = JSON.parse(item?.payload ?? "{}") as { add?: { company: string; role: string; status: string; at: number }; url?: string };
+    if (!add) return bad("There is nothing to add");
+    const app = await addApplied(c.env, { ...add, url: url ?? "", note: item!.detail ?? "" }, c.actor);
+    await c.env.DB.batch([
+      c.env.DB.prepare("UPDATE emails SET application_id = ? WHERE id = ?").bind(app?.id ?? null, item!.email_id),
+      c.env.DB.prepare("UPDATE action_items SET status = 'done', resolved_at = ? WHERE id = ?").bind(now(), c.id),
+    ]);
+  }],
   ["POST", /^\/actions\/(\d+)\/retry$/, async (c) => {
     const item = await c.env.DB.prepare("SELECT payload FROM action_items WHERE id = ? AND status = 'open'").bind(c.id).first<{ payload: string }>();
     const id = item && (JSON.parse(item.payload) as { retryThinking?: number }).retryThinking;
@@ -160,7 +172,7 @@ const routes: [string, RegExp, Handler][] = [
     if (j.alreadyApplied) {
       const res = await queueApplication(c.env, job.id, c.actor, true);
       if ("reason" in res) return bad(res.reason);
-      await moveApp(c.env, res.id, "queued", "submitted", "Applied before", { submitted_at: now() }, c.actor);
+      await moveApp(c.env, res.id, "queued", "submitted", "Applied before", { submitted_at: now(), by_hand: 1 }, c.actor);
     }
     return { id: job.id };
   }],
@@ -195,12 +207,12 @@ const routes: [string, RegExp, Handler][] = [
   ["POST", /^\/run\/(\w+)$/, async (c) => {
     const task = c.params[0] as Task;
     if (!TASKS.includes(task)) bad("Unknown task");
-    if (!(await getSettings(c.env)).agentEnabled) bad("The agent is paused. Turn it on first.");
+    if (task !== "email" && !(await getSettings(c.env)).agentEnabled) bad("The agent is paused. Turn it on first.");
     await c.env.DB.prepare("UPDATE tasks SET next_at = 0 WHERE name = ?").bind(task).run();
     await log(c.env, `asked to run ${task} now`, "", { actor: c.actor });
   }],
 
-  ["GET", /^\/settings$/, async ({ env }) => ({ settings: await getSettings(env), gmail: await vaultHas(env, "gmail"), gmailReady: Boolean(env.GOOGLE_CLIENT_ID && env.GOOGLE_CLIENT_SECRET), webhook: await vaultHas(env, "webhook"), apiKey: Boolean(env.ANTHROPIC_API_KEY), spent: await spentThisMonth(env) })],
+  ["GET", /^\/settings$/, async ({ env }) => ({ settings: await getSettings(env), gmail: await vaultHas(env, "gmail"), mail: { imported: Boolean(await count(env, "SELECT COUNT(*) AS n FROM mail_sync WHERE imported = 1")), found: await count(env, "SELECT COUNT(*) AS n FROM emails"), unread: await count(env, "SELECT COUNT(*) AS n FROM emails WHERE kind = 'unread'") }, gmailReady: Boolean(env.GOOGLE_CLIENT_ID && env.GOOGLE_CLIENT_SECRET), webhook: await vaultHas(env, "webhook"), apiKey: Boolean(env.ANTHROPIC_API_KEY), spent: await spentThisMonth(env) })],
   ["PUT", /^\/settings$/, async (c) => {
     const s = await body(c, Settings), old = await getSettings(c.env);
     await saveSettings(c.env, s);

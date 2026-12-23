@@ -2,7 +2,7 @@
   import Load from "../Load.svelte";
   import { act, ago, api, KIND, route, say } from "../lib.svelte";
   import { MODELS, type Settings } from "../../src/schema";
-  interface D { settings: Settings; gmail: boolean; gmailReady: boolean; webhook: boolean; apiKey: boolean; spent: number; sources: { id: number; kind: string; token: string; company: string; enabled: number; found_by: string; last_ok_at: number | null; last_error: string | null; jobs: number }[] }
+  interface D { settings: Settings; gmail: boolean; mail: { imported: boolean; found: number; unread: number }; gmailReady: boolean; webhook: boolean; apiKey: boolean; spent: number; sources: { id: number; kind: string; token: string; company: string; enabled: number; found_by: string; last_ok_at: number | null; last_error: string | null; jobs: number }[] }
   let s = $state<Settings>(null!), saved = $state(""), site = $state(""), company = $state(""), hook = $state("");
   const load = async () => { const [d, sources] = await Promise.all([api<Omit<D, "sources">>("/settings"), api<D["sources"]>("/sources")]); s = d.settings; saved = JSON.stringify(s); return { ...d, sources }; };
   const dirty = $derived(JSON.stringify(s) !== saved);
@@ -41,8 +41,8 @@
     </form>
 
     <section><h2>Gmail</h2>
-      {#if d.gmail}<p>Connected, read only. The agent can't send, change or delete mail.</p><div><button onclick={() => act(() => api("/gmail", "DELETE"), "Disconnected", refresh)}>Disconnect</button></div>
-      {:else if d.gmailReady}<p>The agent asks for read-only access. It can't send, change or delete mail.</p><div><button class="main" onclick={() => act(async () => { location.href = (await api<{ url: string }>("/gmail/connect", "POST")).url; })}>Connect Gmail</button></div>
+      {#if d.gmail}<p>Connected, read only. The agent can't send, change or delete mail.</p>{#if !d.mail.imported || d.mail.unread}<p class="muted">{d.mail.imported ? "" : "Going through your last two months of email. "}{d.mail.found - d.mail.unread} of {d.mail.found} emails found so far are read. Claude reads them when its hourly task runs.</p>{/if}<div><button onclick={() => act(() => api("/gmail", "DELETE"), "Disconnected", refresh)}>Disconnect</button></div>
+      {:else if d.gmailReady}<p>The agent asks for read-only access. It can't send, change or delete mail. It first goes through your last two months of email to find jobs you applied to yourself.</p><div><button class="main" onclick={() => act(async () => { location.href = (await api<{ url: string }>("/gmail/connect", "POST")).url; })}>Connect Gmail</button></div>
       {:else}<p class="muted">The Google sign-in is not set up yet. See docs/SETUP.md in the repository.</p>{/if}</section>
     <section><h2>Notification address</h2><p class="muted">A webhook from ntfy, Discord or Slack. Messages only say how many items need you.</p>
       {#if d.webhook}<div class="row"><span>Set</span><button onclick={() => act(() => api("/webhook", "DELETE"), "Removed", refresh)}>Remove</button></div>

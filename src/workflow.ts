@@ -14,6 +14,7 @@
 import type { Page } from "@cloudflare/playwright";
 import { isSensitive, resolve, type LibraryAnswer } from "./answers";
 import { applyUrl, browser, FILLABLE, loadResume, saveScreenshot } from "./browser";
+import { alreadyApplied } from "./applied";
 import { addAction, closeActions, defaultResume, getApp, getJob, getProfile, getSettings, log, moveApp, parseAnswers, parseFields, updateApp, type AppRow, type JobRow, type ResumeRow } from "./db";
 import type { Env } from "./env";
 import { fill, findBlocker, pressSubmit, submitButton, type PageField } from "./forms";
@@ -24,17 +25,14 @@ import { errorText, getJson, htmlToText, MINUTE, norm, now, startOfDay } from ".
 const MAX_ATTEMPTS = 3;
 const name = (job: JobRow) => `${job.title} at ${job.company}`;
 
-export async function sameJobApplied(env: Env, job: JobRow): Promise<boolean> {
-  return Boolean(await env.DB.prepare("SELECT 1 FROM applications a JOIN jobs j ON j.id = a.job_id WHERE j.fingerprint = ? AND j.id != ? AND a.status != 'withdrawn'").bind(job.fingerprint, job.id).first());
-}
-
 /** Starts an application. allowRepeat is only for Alex saying the match is a different job. */
 export async function queueApplication(env: Env, jobId: number, actor: string, allowRepeat = false): Promise<{ id: number } | { reason: string }> {
   const job = await getJob(env, jobId);
   if (!job) return { reason: "That job no longer exists" };
-  if (!allowRepeat && await sameJobApplied(env, job)) {
-    await env.DB.prepare("UPDATE jobs SET status = 'duplicate', reason = 'You already have an application for this title at this company' WHERE id = ?").bind(job.id).run();
-    return { reason: "You already have an application for this title at this company" };
+  const repeat = allowRepeat ? null : await alreadyApplied(env, job);
+  if (repeat) {
+    await env.DB.prepare("UPDATE jobs SET status = 'duplicate', reason = ? WHERE id = ?").bind(repeat, job.id).run();
+    return { reason: repeat };
   }
   const resume = await defaultResume(env);
   const row = await env.DB.prepare("INSERT INTO applications (job_id, resume_id, created_at, updated_at) VALUES (?, ?, ?, ?) ON CONFLICT DO NOTHING RETURNING id").bind(job.id, resume?.id ?? null, now(), now()).first<{ id: number }>();
