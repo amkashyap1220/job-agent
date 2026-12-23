@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { checkAnswer, isSensitive, resolve } from "../../src/answers";
+import { addApplied } from "../../src/applied";
 import { browser } from "../../src/browser";
 import { moveApp, updateApp } from "../../src/db";
 import type { Field } from "../../src/schema";
@@ -174,6 +175,20 @@ const approved = async () => { form(); const id = await start(); await applyStep
 
 describe("sending", () => {
   beforeEach(() => ready({ submitMode: "live" }));
+  it("without a yes from Alex, waits for past applications and checks them again", async () => {
+    await ready({ submitMode: "live", approval: "known_answers" }); await remember(env, "Desired salary", "100000"); form([SALARY]);
+    const p = page({ after: "Thank you for applying!", posts: true }), a = await start({ title: "Developer", fingerprint: "beta|developer" }), b = await start({ title: "Designer", fingerprint: "gamma|designer" });
+    await env.DB.prepare("INSERT INTO thinking (kind, ref, input, status, created_at) VALUES ('import', 1, '{}', 'waiting', 1)").run();
+    await applyStep(env); await applyStep(env);
+    expect([await status(a), await status(b), p.pressed()]).toEqual(["approved", "approved", 0]);
+    await addApplied(env, { company: "Beta", role: "Senior Developer", status: "submitted", at: 1, url: "", note: "" });
+    await env.DB.prepare("UPDATE thinking SET status = 'done'").run(); await env.DB.prepare("UPDATE applications SET next_attempt_at = 0").run();
+    await applyStep(env);
+    expect([await status(a), await status(b), p.pressed()]).toEqual(["awaiting_approval", "submitted", 1]);
+    expect((await actions("approval"))[0].title).toMatch(/^Applied already\?/);
+    await call(`/applications/${a}/approve`, "POST", {}); await applyStep(env);
+    expect([await status(a), p.pressed()]).toEqual(["submitted", 2]);
+  });
   it("records a confirmed application", async () => {
     const p = page({ after: "Thank you for applying!", posts: true }), id = await approved();
     await applyStep(env);

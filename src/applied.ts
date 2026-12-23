@@ -1,5 +1,6 @@
 /** What Alex has already applied to, including applications the agent did not send. */
-import { getApp, log, type AppRow, type JobRow } from "./db";
+import { vaultHas } from "./crypto";
+import { getApp, getSettings, log, type AppRow, type JobRow } from "./db";
 import type { Env } from "./env";
 import { fingerprint, norm, now } from "./util";
 
@@ -61,4 +62,11 @@ export async function nameRole(env: Env, app: AppRow, company: string, role: str
   if (!norm(role)) return;
   const print = fingerprint(company, role);
   await env.DB.prepare("UPDATE OR IGNORE jobs SET title = ?1, external_id = ?2, fingerprint = ?2 WHERE id = ?3 AND kind = 'email' AND title = ?4").bind(role, print, app.job_id, NO_ROLE).run();
+}
+
+/** Whether the first pass over older email is still under way, so what Alex applied to is not fully known */
+export async function importing(env: Env): Promise<boolean> {
+  if (await env.DB.prepare("SELECT 1 FROM thinking WHERE kind = 'import' AND status IN ('waiting', 'claimed')").first()) return true;
+  if (!(await getSettings(env)).emailEnabled || !await vaultHas(env, "gmail")) return false;
+  return !await env.DB.prepare("SELECT 1 FROM mail_sync WHERE imported = 1").first();
 }

@@ -14,7 +14,7 @@
 import type { Page } from "@cloudflare/playwright";
 import { isSensitive, resolve, type LibraryAnswer } from "./answers";
 import { applyUrl, browser, FILLABLE, loadResume, saveScreenshot } from "./browser";
-import { alreadyApplied } from "./applied";
+import { alreadyApplied, importing } from "./applied";
 import { addAction, closeActions, defaultResume, getApp, getJob, getProfile, getSettings, log, moveApp, parseAnswers, parseFields, updateApp, type AppRow, type JobRow, type ResumeRow } from "./db";
 import type { Env } from "./env";
 import { fill, findBlocker, pressSubmit, submitButton, type PageField } from "./forms";
@@ -23,6 +23,7 @@ import { type Answers, type Field, type Settings } from "./schema";
 import { errorText, getJson, htmlToText, MINUTE, norm, now, startOfDay } from "./util";
 
 const MAX_ATTEMPTS = 3;
+const NO_ASK = "Every answer was approved before", WAITING = "waiting for your past applications to be read from email";
 const name = (job: JobRow) => `${job.title} at ${job.company}`;
 
 /** Starts an application. allowRepeat is only for Alex saying the match is a different job. */
@@ -154,7 +155,7 @@ export async function finishPreparing(env: Env, app: AppRow, job: JobRow, fields
   // An answer from Claude counts as known only after Alex has approved it once
   const allKnown = Object.values(answers).every((a) => a.source !== "ai");
   if (settings.approval === "known_answers" && allKnown) {
-    await moveApp(env, app.id, ["preparing", "thinking"], "approved", "Every answer was approved before", { ...saved, approved_at: now(), next_attempt_at: 0 });
+    await moveApp(env, app.id, ["preparing", "thinking"], "approved", NO_ASK, { ...saved, approved_at: now(), next_attempt_at: 0 });
     return;
   }
   await moveApp(env, app.id, ["preparing", "thinking"], "awaiting_approval", "", saved);
@@ -170,6 +171,9 @@ export const canSendToday = async (env: Env, s: Settings) => {
   return row!.n < s.maxApplicationsPerDay;
 };
 
+const approvedByAgent = async (env: Env, app: AppRow) =>
+  (await env.DB.prepare("SELECT note FROM application_events WHERE application_id = ? AND to_status = 'approved' AND from_status != 'submitting' ORDER BY id DESC LIMIT 1").bind(app.id).first<{ note: string | null }>())?.note === NO_ASK;
+
 /** Step 3: fill in the real form. Press submit only if this application was approved and sending is on. */
 export async function submit(env: Env, app: AppRow): Promise<void> {
   const settings = await getSettings(env);
@@ -177,6 +181,15 @@ export async function submit(env: Env, app: AppRow): Promise<void> {
   if (app.submit_intent_at) return await unverified(env, app, "Submit was already pressed once");
   if (!app.approved_at || (live && !await canSendToday(env, settings))) return;
   const job = (await getJob(env, app.job_id))!;
+  if (live && await approvedByAgent(env, app)) {
+    // Alex has not looked at this one, and email may since have shown that Alex applied already
+    if (await importing(env)) return await updateApp(env, app.id, { last_step: WAITING, next_attempt_at: now() + 2 * MINUTE });   // lets others go first
+    const repeat = await alreadyApplied(env, job);
+    if (repeat) {
+      if (await moveApp(env, app.id, "approved", "awaiting_approval", repeat, { approved_at: null })) await addAction(env, { kind: "approval", title: `Applied already? ${name(job)}`, detail: `${repeat}. Approve it only if this is a different job.`, applicationId: app.id, dedupe: `approval:${app.id}` });
+      return;
+    }
+  }
   if (!await moveApp(env, app.id, "approved", "submitting", live ? "" : "Test run")) return;
   app = (await getApp(env, app.id))!;
   try {
