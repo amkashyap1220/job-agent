@@ -1,9 +1,10 @@
 <script lang="ts">
   import Load from "../Load.svelte";
+  import SignIn from "../SignIn.svelte";
   import FieldInput from "../FieldInput.svelte";
   import { act, ago, api, open, safe, say, STATUS } from "../lib.svelte";
   import type { Field } from "../../src/schema";
-  interface Item { id: number; kind: string; title: string; detail: string | null; application_id: number | null; created_at: number; payload: { url?: string; field?: Field; suggestedReply?: string; suggestedStatus?: string; retryThinking?: number; add?: { status: string } } }
+  interface Item { id: number; kind: string; title: string; detail: string | null; application_id: number | null; created_at: number; payload: { url?: string; field?: Field; suggestedReply?: string; suggestedStatus?: string; retryThinking?: number; add?: { status: string }; account?: number } }
   const load = async () => { const a = await api<Item[]>("/actions"); open.actions = a.length; return a; };
   const answers = $state<Record<number, string | string[]>>({}), scope = $state<Record<number, string>>({});
   const mail = (k: string) => ["recruiter", "interview", "assessment", "offer", "status_check"].includes(k);
@@ -28,6 +29,7 @@
               </div>
             {/if}
           {/if}
+          {#if i.kind === "sign_in" && i.payload.account}<SignIn account={i.payload.account} done={refresh} />{/if}
           {#if i.payload.suggestedReply}
             <details><summary>Suggested reply</summary><p class="pre panel">{i.payload.suggestedReply}</p><button onclick={() => navigator.clipboard.writeText(i.payload.suggestedReply!).then(() => say("Copied"))}>Copy</button></details>
           {/if}
@@ -50,7 +52,7 @@
             {#if i.application_id}<a class="btn" href="#/applications/{i.application_id}">{i.kind === "approval" ? "Review and approve" : i.kind === "filled" ? "See the form and send" : "Open application"}</a>{/if}
             {#if i.kind === "profile"}<a class="btn" href="#/profile">Check profile</a>{/if}
             {#if i.kind === "system"}<a class="btn" href="#/settings">Open Settings</a>{/if}
-            {#if !["question", "approval"].includes(i.kind)}<button onclick={() => act(post(`/actions/${i.id}/done`), "", refresh)}>{i.kind === "status_check" ? "No" : "Done"}</button>{/if}
+            {#if !["question", "approval", "sign_in"].includes(i.kind)}<button onclick={() => act(post(`/actions/${i.id}/done`), "", refresh)}>{i.kind === "status_check" ? "No" : "Done"}</button>{/if}
           </div>
         </li>
       {/each}

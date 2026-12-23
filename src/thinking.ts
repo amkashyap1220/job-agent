@@ -95,7 +95,8 @@ export async function thinkWithApi(env: Env, limit = 10): Promise<number> {
     try {
       let answer: unknown;
       if (row.kind === "boards") {
-        answer = { urls: await ai.searchUrls(env, settings, `${(work.input.titles as string[]).join(", ")} in ${(work.input.locations as string[]).join(", ") || "the United States"}`, work.input.sites as string[]) };
+        const job = work.input.job as { title: string; company: string } | undefined;
+        answer = { urls: job ? await ai.searchUrls(env, settings, `${job.title} at ${job.company}, on the employer's own career site`) : await ai.searchUrls(env, settings, `${(work.input.titles as string[]).join(", ")} in ${(work.input.locations as string[]).join(", ") || "the United States"}`, work.input.sites as string[]) };
       } else {
         const content: Parameters<typeof ai.ask>[2]["content"] = [{ type: "text", text: JSON.stringify(work.input) }];
         if (row.kind === "profile") {

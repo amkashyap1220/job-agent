@@ -251,19 +251,19 @@ export async function outcome(page: Page, before: string): Promise<"sent" | "not
       invalid: Array.from(document.querySelectorAll("[aria-invalid=true], :user-invalid")).some((e) => e.getBoundingClientRect().width > 0),
     })).catch(() => null);   // the page may be moving to the next one
     if (!state) continue;
-    if ((state.url !== before && /thank|confirm|success|submitted/i.test(new URL(state.url).pathname)) || (THANKS.test(state.text) && !THANKS.test(beforeText.get(page) ?? ""))) return "sent";
+    if ((state.url !== before && /thank|confirm|success|submitted|completed/i.test(new URL(state.url).pathname)) || (THANKS.test(state.text) && !THANKS.test(beforeText.get(page) ?? ""))) return "sent";
     if (state.invalid && i >= 2) return "not_sent";
   }
   return "unknown";
 }
 const beforeText = new WeakMap<Page, string>();
 
-export async function pressSubmit(page: Page): Promise<{ result: "sent" | "not_sent" | "unknown"; posted: boolean }> {
+export async function pressSubmit(page: Page, button = submitButton(page)): Promise<{ result: "sent" | "not_sent" | "unknown"; posted: boolean }> {
   beforeText.set(page, await page.evaluate(() => document.body.innerText.slice(0, 20_000)));
   const before = page.url();
   let posted = false;
   page.on("request", (r) => { if (r.method() !== "GET" && !/captcha|analytics|segment|sentry|datadog|google|doubleclick/i.test(r.url())) posted = true; });
-  await submitButton(page).click();
+  await button.click();
   return { result: await outcome(page, before), posted };
 }
 export const submitButton = (page: Page) => page.getByRole("button", { name: /^(submit( your)?( application)?|send application|apply)$/i }).last();

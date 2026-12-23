@@ -1,7 +1,7 @@
 /** Read-only Gmail access. The agent has no permission to send, change or delete mail. */
 import { vaultDelete, vaultGet, vaultPut } from "./crypto";
 import type { Env } from "./env";
-import { getJson, htmlToText, MINUTE, now } from "./util";
+import { decodeEntities, getJson, htmlToText, MINUTE, now } from "./util";
 
 const SCOPE = "https://www.googleapis.com/auth/gmail.readonly";
 const callback = (origin: string) => `${origin}/private/jobs/api/gmail/callback`;
@@ -57,12 +57,36 @@ export const QUERY = `{from:(${ATS.join(" OR ")}) subject:(${WORDS.join(" OR ")}
 /** For the first pass: old job ads are of no use, so mail from job sites counts only if it speaks of an application */
 export const IMPORT_QUERY = `{from:(${ATS.filter((d) => d !== "linkedin.com").join(" OR ")}) subject:(${WORDS.filter((w) => !["position", "opportunity", "role"].includes(w)).join(" OR ")}) ${PHRASES.join(" ")}} -from:(jobalerts-noreply@linkedin.com OR alert@indeed.com) -subject:"job alert" ${REST}`;
 
-/** Mail since a time, oldest first, and how many more there are */
-export async function newMail(env: Env, query: string, since: number, isKnown: (ids: string[]) => Promise<Set<string>>, limit = 40): Promise<{ mail: Mail[]; left: number }> {
+async function client(env: Env) {
   const refresh = await vaultGet(env, "gmail");
   if (!refresh) throw new GmailError("Gmail is not connected");
   const { access_token } = await token(env, { grant_type: "refresh_token", refresh_token: refresh });
-  const api = <T>(path: string) => getJson<T>(`https://gmail.googleapis.com/gmail/v1/users/me/${path}`, { headers: { Authorization: `Bearer ${access_token}` } });
+  return <T>(path: string) => getJson<T>(`https://gmail.googleapis.com/gmail/v1/users/me/${path}`, { headers: { Authorization: `Bearer ${access_token}` } });
+}
+
+/** Links that open an account by themselves. They are for the agent only, and are cut from what Claude reads. */
+const ACCOUNT_LINK = /https:\/\/[^\s"'<>()]*(?:\/activate\/|passwordreset|resetpassword|verify)[^\s"'<>()]*/gi;
+export const hideLinks = (text: string) => text.replace(ACCOUNT_LINK, "[account link]");
+
+/** The newest Workday verification link for one employer, or null. Only a link to that employer's own site counts. */
+export async function verifyLink(env: Env, host: string, since: number): Promise<string | null> {
+  const api = await client(env);
+  const { messages = [] } = await api<{ messages?: { id: string }[] }>("messages?" + new URLSearchParams({ q: `from:(myworkday.com OR myworkdayjobs.com OR workday.com) after:${Math.floor(since / 1000)}`, maxResults: "10" }));
+  for (const { id } of messages) {
+    const m = await api<{ payload: Part }>(`messages/${id}?format=full`), all: string[] = [];
+    const collect = (p: Part) => { if (p.body?.data && /^text\//.test(p.mimeType ?? "")) all.push(decodeEntities(decode(p.body.data))); p.parts?.forEach(collect); };
+    collect(m.payload);
+    for (const link of all.join("\n").match(/https:\/\/[^\s"'<>()]+/g) ?? []) {
+      const u = URL.canParse(link) ? new URL(link) : null;
+      if (u && u.hostname.toLowerCase() === `${host}.myworkdayjobs.com` && /\/activate\//i.test(u.pathname)) return u.href;
+    }
+  }
+  return null;
+}
+
+/** Mail since a time, oldest first, and how many more there are */
+export async function newMail(env: Env, query: string, since: number, isKnown: (ids: string[]) => Promise<Set<string>>, limit = 40): Promise<{ mail: Mail[]; left: number }> {
+  const api = await client(env);
   const ids: string[] = [];
   let pageToken = "";
   do {
@@ -76,7 +100,7 @@ export async function newMail(env: Env, query: string, since: number, isKnown: (
   for (const id of fresh.slice(0, limit)) {
     const m = await api<{ id: string; threadId: string; internalDate: string; payload: Part & { headers: { name: string; value: string }[] } }>(`messages/${id}?format=full`);
     const header = (n: string) => m.payload.headers.find((h) => h.name.toLowerCase() === n)?.value ?? "";
-    out.push({ id: m.id, threadId: m.threadId, from: header("from"), subject: header("subject"), receivedAt: Number(m.internalDate), text: bodyText(m.payload).slice(0, 12_000) });
+    out.push({ id: m.id, threadId: m.threadId, from: header("from"), subject: header("subject"), receivedAt: Number(m.internalDate), text: hideLinks(bodyText(m.payload)).slice(0, 12_000) });
   }
   return { mail: out, left: fresh.length - out.length };
 }

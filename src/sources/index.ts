@@ -19,6 +19,8 @@ export interface FoundJob {
 interface Source {
   list(token: string, settings: Settings): Promise<FoundJob[]>;
   describe?(token: string, externalId: string): Promise<string>;
+  /** One job by its ID, for sites whose list is too long to read whole */
+  one?(token: string, jobId: string): Promise<FoundJob>;
 }
 
 const enc = encodeURIComponent;
@@ -120,6 +122,14 @@ export const SOURCES: Record<SourceKind, Source> = {
       const { jobPostingInfo: i } = await getJson<{ jobPostingInfo: { jobDescription: string } }>(`${w.origin}${path}`);
       return htmlToText(i.jobDescription);
     },
+    async one(token, jobId) {
+      const w = workday(token), path = `${w.path}/${jobId.split("/").map(enc).join("/")}`;
+      await mustAllow(w.origin, path);
+      const { jobPostingInfo: i } = await getJson<{ jobPostingInfo: { title: string; jobDescription: string; location?: string; externalUrl?: string } }>(`${w.origin}${path}`);
+      // Workday's own address for the job, so the same job found another way has the same ID
+      const id = (i.externalUrl && parseBoardUrl(i.externalUrl)?.jobId) || jobId;
+      return { ...base, externalId: `${token}/${id}`, title: i.title.trim(), location: i.location ?? "", url: `${w.origin}/${w.site}/${id}`, remote: remoteIn(i.location ?? ""), description: htmlToText(i.jobDescription) };
+    },
   },
 };
 
@@ -146,13 +156,16 @@ export function parseBoardUrl(address: string): Board | null {
   if (rec) return board("recruitee", rec[1]);
   const wd = host.match(/^([\w-]+\.wd\d+)\.myworkdayjobs\.com$/);
   if (wd) {
-    const site = parts.find((p) => !/^[a-z]{2}-[A-Z]{2}$/.test(p));
-    return site && slug.test(site) ? { kind: "workday", token: `${wd[1]}/${site}` } : null;
+    const at = parts.findIndex((p) => !/^[a-z]{2}-[A-Z]{2}$/.test(p)), site = parts[at], rest = parts.slice(at + 1);
+    if (!site || !slug.test(site)) return null;
+    const cut = rest.findIndex((p) => p === "apply" || p === "login"), path = cut < 0 ? rest : rest.slice(0, cut);
+    const jobId = /^(job|details)$/.test(path[0] ?? "") && path.length > 1 ? ["job", ...path.slice(1)].join("/") : null;
+    return { kind: "workday", token: `${wd[1]}/${site}`, ...(jobId ? { jobId } : {}) };
   }
   return null;
 }
 
-export const BOARD_SITES = ["boards.greenhouse.io", "job-boards.greenhouse.io", "jobs.lever.co", "jobs.ashbyhq.com", "jobs.smartrecruiters.com"];
+export const BOARD_SITES = ["boards.greenhouse.io", "job-boards.greenhouse.io", "jobs.lever.co", "jobs.ashbyhq.com", "jobs.smartrecruiters.com", "myworkdayjobs.com"];
 
 /** Does robots.txt let every robot read this path? The longest matching rule wins, and Allow wins a tie. */
 export function robotsAllow(robots: string, path: string): boolean {
@@ -175,7 +188,7 @@ export function robotsAllow(robots: string, path: string): boolean {
 }
 
 const robotsCache = new Map<string, { at: number; text: string }>();
-async function mustAllow(origin: string, path: string) {
+export async function mustAllow(origin: string, path: string) {
   let hit = robotsCache.get(origin);
   if (!hit || hit.at < now() - DAY) {
     const res = await fetch(`${origin}/robots.txt`, { headers: { "User-Agent": "job-agent" }, signal: AbortSignal.timeout(15_000) });

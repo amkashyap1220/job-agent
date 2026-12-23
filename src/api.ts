@@ -11,7 +11,9 @@ import { connectUrl, disconnect, finishConnect } from "./gmail";
 import { send } from "./notify";
 import { completeProfile, Profile, Settings, WAITING } from "./schema";
 import { think } from "./queue";
+import { findBoard } from "./career";
 import { parseBoardUrl, SOURCES } from "./sources";
+import { accountById, readPassword, setPassword, windows } from "./accounts";
 import { retryThinking } from "./thinking";
 import { interval, TASKS, type Task } from "./tick";
 import { errorText, now, startOfDay } from "./util";
@@ -43,6 +45,8 @@ async function queueResume(env: Env, r: { id: number; r2_key: string }) {
   await env.DB.prepare("UPDATE thinking SET status = 'failed', input = '' WHERE kind = 'profile' AND status IN ('waiting', 'claimed')").run();
   await think(env, "profile", r.id, { r2Key: r.r2_key });
 }
+
+const needAccount = async (c: Ctx) => await accountById(c.env, c.id) ?? bad("That account does not exist");
 
 const routes: [string, RegExp, Handler][] = [
   ["GET", /^\/overview$/, async ({ env }) => {
@@ -140,7 +144,7 @@ const routes: [string, RegExp, Handler][] = [
   }],
   ["POST", /^\/actions\/(\d+)\/done$/, async (c) => {
     const item = await c.env.DB.prepare("SELECT kind, application_id FROM action_items WHERE id = ? AND status = 'open'").bind(c.id).first<{ kind: string; application_id: number | null }>();
-    if (item && ["question", "approval"].includes(item.kind) && item.application_id) bad("Answer it, or withdraw the application instead");
+    if (item && (item.kind === "sign_in" || (["question", "approval"].includes(item.kind) && item.application_id))) bad(item.kind === "sign_in" ? "Sign in, or withdraw the applications that wait for it" : "Answer it, or withdraw the application instead");
     await c.env.DB.prepare("UPDATE action_items SET status = 'done', resolved_at = ? WHERE id = ?").bind(now(), c.id).run();
   }],
   // Alex confirms an application that was found in an email
@@ -230,12 +234,33 @@ const routes: [string, RegExp, Handler][] = [
   }],
   ["DELETE", /^\/webhook$/, async (c) => { await vaultDelete(c.env, "webhook"); await log(c.env, "removed the notification address", "", { actor: c.actor }); }],
 
+  // Sign-in windows for employer sites. The password is shown only when asked for, and each look is logged.
+  ["GET", /^\/accounts$/, ({ env }) => all(env, "SELECT a.id, a.host, a.company, a.email, a.signed_in_at, a.session_until FROM employer_accounts a ORDER BY a.company")],
+  ["POST", /^\/accounts\/(\d+)\/window$/, async (c) => {
+    const a = await needAccount(c);
+    return { url: await windows.open(c.env, a).catch((e) => { console.error("sign-in window", errorText(e)); return bad("The window could not be opened. Wait a minute and try again."); }) };
+  }],
+  ["POST", /^\/accounts\/(\d+)\/check$/, async (c) => windows.check(c.env, await needAccount(c))],
+  ["POST", /^\/accounts\/(\d+)\/password$/, async (c) => {
+    const a = await needAccount(c);
+    await log(c.env, "looked at a saved password", a.company, { actor: c.actor });
+    return { password: await readPassword(c.env, a) };
+  }],
+  ["PUT", /^\/accounts\/(\d+)$/, async (c) => {
+    const { email, password } = await body(c, z.object({ email: z.email().optional(), password: z.string().min(8).max(200).optional() }));
+    const a = await needAccount(c);
+    if (email) await c.env.DB.prepare("UPDATE employer_accounts SET email = ? WHERE id = ?").bind(email, a.id).run();
+    if (password) await setPassword(c.env, a, password);
+    await log(c.env, "changed a saved sign-in", a.company, { actor: c.actor });
+  }],
+
   ["GET", /^\/sources$/, ({ env }) => all(env, "SELECT s.*, (SELECT COUNT(*) FROM jobs j WHERE j.source_id = s.id) AS jobs FROM sources s ORDER BY company")],
   ["POST", /^\/sources$/, async (c) => {
     const { url, company } = await body(c, z.object({ url: z.string(), company: z.string().trim().max(200).default("") }));
-    const board = parseBoardUrl(url) ?? bad("That is not a career site the agent can read. It reads Greenhouse, Lever, Ashby, SmartRecruiters, Recruitee and Workday addresses.");
+    const board = await findBoard(url).catch((e) => bad(`The page could not be read: ${errorText(e)}. Open a job there, press Apply, and paste the address that opens.`))
+      ?? bad("The agent could not tell which job system that page uses. It reads Greenhouse, Lever, Ashby, SmartRecruiters, Recruitee and Workday. Open a job there, press Apply, and paste the address that opens.");
     await SOURCES[board.kind].list(board.token, { ...(await getSettings(c.env)), titles: ["engineer"] }).catch((e) => bad(`The career site could not be read: ${errorText(e)}`));
-    if (!await addSource(c.env, board, company, "user")) bad("That career site is already on the list");
+    if (!await addSource(c.env, board, company || (parseBoardUrl(url) ? "" : new URL(url).hostname.split(".").slice(-2, -1)[0]!), "user")) bad("That career site is already on the list");
     await c.env.DB.prepare("UPDATE tasks SET next_at = 0 WHERE name = 'discovery'").run();
     await log(c.env, "added a career site", url, { actor: c.actor });
   }],
@@ -275,7 +300,7 @@ const routes: [string, RegExp, Handler][] = [
   ["POST", /^\/resumes\/(\d+)\/default$/, async (c) => { await c.env.DB.prepare("UPDATE resumes SET is_default = (id = ?)").bind(c.id).run(); }],
   ["POST", /^\/resumes\/(\d+)\/read$/, async (c) => { const r = await c.env.DB.prepare("SELECT * FROM resumes WHERE id = ? AND deleted_at IS NULL").bind(c.id).first<ResumeRow>(); if (r) await queueResume(c.env, r); }],
   ["DELETE", /^\/resumes\/(\d+)$/, async (c) => {
-    if (await count(c.env, "SELECT COUNT(*) AS n FROM applications WHERE resume_id = ? AND status IN ('queued', 'preparing', 'thinking', 'needs_input', 'awaiting_approval', 'approved', 'submitting', 'filled')", c.id)) bad("An application in progress uses this resume");
+    if (await count(c.env, "SELECT COUNT(*) AS n FROM applications WHERE resume_id = ? AND status IN ('queued', 'preparing', 'thinking', 'sign_in', 'needs_input', 'awaiting_approval', 'approved', 'submitting', 'filled')", c.id)) bad("An application in progress uses this resume");
     const r = await c.env.DB.prepare("UPDATE resumes SET deleted_at = ?, is_default = 0 WHERE id = ? RETURNING r2_key, label").bind(now(), c.id).first<{ r2_key: string; label: string }>();
     if (r) { await c.env.FILES.delete(r.r2_key); await log(c.env, "deleted a resume", r.label, { actor: c.actor }); }
   }],

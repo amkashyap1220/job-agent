@@ -39,7 +39,7 @@ const NEXT: Partial<Record<Kind, { to: string; from: string[] }>> = {
 const TITLES: Partial<Record<Kind, string>> = { recruiter: "Recruiter message", interview: "Interview request", assessment: "Assessment to complete", offer: "Job offer" };
 
 /** Not sent by the agent. An exact match in email means Alex applied some other way. */
-const PENDING = ["queued", "needs_input", "awaiting_approval", "approved", "filled", "failed"];
+const PENDING = ["queued", "sign_in", "needs_input", "awaiting_approval", "approved", "filled", "failed"];
 const IMPORT_DAYS = 61, BATCH = 10;
 
 export async function readMail(env: Env): Promise<string> {

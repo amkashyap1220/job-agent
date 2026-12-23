@@ -16,7 +16,7 @@ describe("addresses", () => {
     ["https://boards.greenhouse.io/embed/job_app?for=acme&token=9", { kind: "greenhouse", token: "acme", jobId: "9" }],
     ["https://jobs.lever.co/acme/ab-12/apply", { kind: "lever", token: "acme", jobId: "ab-12" }],
     ["https://jobs.ashbyhq.com/acme/ab-12", { kind: "ashby", token: "acme", jobId: "ab-12" }],
-    ["https://acme.wd5.myworkdayjobs.com/en-US/External/job/Chicago/Dev_R1", { kind: "workday", token: "acme.wd5/External" }],
+    ["https://acme.wd5.myworkdayjobs.com/en-US/External/job/Chicago/Dev_R1", { kind: "workday", token: "acme.wd5/External", jobId: "job/Chicago/Dev_R1" }],
     ["https://www.linkedin.com/jobs/view/1", null], ["https://jobs.lever.co.evil.com/acme", null], ["javascript:alert(1)", null], ["https://jobs.lever.co/..%2f..", null],
   ])("%s", (url, want) => expect(parseBoardUrl(url)).toEqual(want));
 });

@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { alreadyApplied } from "./applied";
+import { canVisit, findBoard } from "./career";
 import { getJob, getProfile, getSettings, log, type JobRow } from "./db";
 import type { Env } from "./env";
 import { ruledOut, scoreInput, titleMatches } from "./matching";
@@ -66,6 +67,7 @@ export async function queueScoring(env: Env): Promise<number> {
   if (!profile?.confirmed) return 0;
   const today = await env.DB.prepare("SELECT COUNT(*) AS n FROM thinking WHERE kind = 'score' AND created_at >= ?").bind(startOfDay(s.timezone)).first<{ n: number }>();
   const { results } = await env.DB.prepare("SELECT * FROM jobs WHERE status = 'new' ORDER BY priority DESC, found_at DESC, id DESC LIMIT ?").bind(Math.max(0, s.maxScoredPerDay - today!.n)).all<JobRow>();
+  await queueLeads(env);
   let queued = 0;
   for (const job of results) {
     const repeat = job.priority ? null : await alreadyApplied(env, job);
@@ -88,18 +90,25 @@ export async function queueScoring(env: Env): Promise<number> {
   return queued;
 }
 
+const findJob = async (env: Env, b: Board): Promise<FoundJob | undefined> => SOURCES[b.kind].one?.(b.token, b.jobId!) ??
+  (await SOURCES[b.kind].list(b.token, await getSettings(env))).find((x) => x.externalId === `${b.token}/${b.jobId}`);
+
 /** Adds one job by hand. Known career sites supply the details; for the rest Alex pastes them. */
 export async function addJob(env: Env, j: { url: string; company: string; title: string; location: string; description: string }): Promise<JobRow> {
-  const board = parseBoardUrl(j.url);
+  const board = parseBoardUrl(j.url) ?? (canVisit(j.url) ? await findBoard(j.url).catch(() => null) : null);
   let kind = "manual", externalId = j.url.split(/[?#]/)[0]!, found: FoundJob | undefined, company = j.company;
   if (board?.jobId) {
     const existing = await env.DB.prepare("SELECT id FROM jobs WHERE kind = ? AND external_id = ?").bind(board.kind, `${board.token}/${board.jobId}`).first<{ id: number }>();
     if (existing) return (await getJob(env, existing.id))!;
-    found = await SOURCES[board.kind].list(board.token, await getSettings(env)).then((all) => all.find((x) => x.externalId === `${board.token}/${board.jobId}`)).catch(() => undefined);
+    found = await findJob(env, board).catch(() => undefined);
     if (found) {
       kind = board.kind; externalId = found.externalId;
       company ||= (await env.DB.prepare("SELECT company FROM sources WHERE kind = ? AND token = ?").bind(board.kind, board.token).first<{ company: string }>())?.company ?? nameFrom(board.token);
     }
+  }
+  if (found) {
+    const same = await env.DB.prepare("SELECT id FROM jobs WHERE kind = ? AND external_id = ?").bind(kind, externalId).first<{ id: number }>();
+    if (same) return (await getJob(env, same.id))!;
   }
   const title = found?.title ?? j.title;
   if (!title || !company) throw new UserError("Enter the company and the job title. They could not be read from the link.");
@@ -126,6 +135,46 @@ export async function addLead(env: Env, lead: { title: string; company: string; 
   return res.meta.changes > 0;
 }
 
+const LOOKING = "Looking for this job on the employer's own site", PASTE = "Paste the job description to have it scored";
+/** Jobs known only from an alert or a LinkedIn link: Claude searches the web for the employer's own post */
+export async function queueLeads(env: Env): Promise<number> {
+  const s = await getSettings(env);
+  const today = await env.DB.prepare("SELECT COUNT(*) AS n FROM thinking WHERE kind = 'boards' AND ref LIKE 'job:%' AND created_at >= ?").bind(startOfDay(s.timezone)).first<{ n: number }>();
+  const { results } = await env.DB.prepare(`SELECT * FROM jobs WHERE kind IN ('alert', 'manual') AND status = 'needs_description'
+    AND NOT EXISTS (SELECT 1 FROM thinking t WHERE t.kind = 'boards' AND t.ref = 'job:' || jobs.id) ORDER BY priority DESC, found_at DESC LIMIT ?`).bind(Math.max(0, 20 - today!.n)).all<JobRow>();
+  for (const j of results) {
+    await think(env, "boards", `job:${j.id}`, { job: { title: j.title, company: j.company, location: j.location } });
+    await env.DB.prepare("UPDATE jobs SET reason = ? WHERE id = ?").bind(LOOKING, j.id).run();
+  }
+  return results.length;
+}
+
+/** Moves a lead to the employer's own post, if one of the addresses really is that job at that company */
+async function settleLead(env: Env, id: number, urls: string[]) {
+  const job = await getJob(env, id);
+  if (!job || !["alert", "manual"].includes(job.kind) || job.status !== "needs_description") return;
+  const firm = fingerprint(job.company, "").replace("|", "").replace(/ /g, "");
+  for (const url of urls.slice(0, 5)) {
+    const board = parseBoardUrl(url) ?? (canVisit(url) ? await findBoard(url).catch(() => null) : null);
+    if (!board?.jobId) continue;
+    const named = [nameFrom(board.token), new URL(url).hostname.split(".").slice(-2, -1)[0]!].map((n) => norm(n).replace(/ /g, ""));
+    if (!firm || !named.some((n) => n.length > 2 && (n.includes(firm) || firm.includes(n)))) continue;
+    const found = await findJob(env, board).catch(() => undefined);
+    if (!found || norm(found.title) !== norm(job.title)) continue;
+    const same = await env.DB.prepare("SELECT id FROM jobs WHERE kind = ? AND external_id = ?").bind(board.kind, found.externalId).first();
+    if (same) { await env.DB.prepare("UPDATE jobs SET status = 'duplicate', reason = 'Already on the list from the employer''s own site' WHERE id = ?").bind(id).run(); return; }
+    const s = await getSettings(env), location = found.location || job.location;
+    const out = job.priority ? null : ruledOut({ company: job.company, title: job.title, location, remote: found.remote === null ? null : Number(found.remote), salary_max: found.salaryMax }, s);
+    await env.DB.prepare("UPDATE jobs SET kind = ?, external_id = ?, url = ?, location = ?, remote = ?, salary_min = ?, salary_max = ?, description = ?, status = ?, reason = ? WHERE id = ?")
+      .bind(board.kind, found.externalId, found.url, location, found.remote === null ? null : Number(found.remote), found.salaryMin, found.salaryMax, found.description, out ? "filtered" : "new", out, id).run();
+    // Score it soon instead of at the next search
+    await env.DB.prepare("UPDATE tasks SET next_at = 0 WHERE name = 'discovery'").run();
+    await log(env, "found a job on the employer's own site", `${job.title} at ${job.company}`);
+    return;
+  }
+  await env.DB.prepare("UPDATE jobs SET reason = ? WHERE id = ?").bind(`Not found on the employer's own site. ${PASTE}.`, id).run();
+}
+
 /** Once a day, Claude looks for more employers that use a career site the agent can read */
 export async function queueBoardSearch(env: Env): Promise<string> {
   const s = await getSettings(env);
@@ -136,11 +185,14 @@ export async function queueBoardSearch(env: Env): Promise<string> {
 
 const Boards = z.object({ urls: z.array(z.string()).max(60).describe("Full addresses of the job posts or career pages found") });
 export const boardsWork: Work<typeof Boards> = {
-  instructions: `Use web search to find current job posts for the given titles and locations, only on the listed sites (search with site:). Try a few different searches. Return the addresses you actually found in search results. Never make up an address.`,
+  instructions: `Use web search to find current job posts for the given titles and locations, only on the listed sites (search with site:). Try a few different searches.
+If the input has a job instead, find that one job on the employer's own career site or the site it takes applications on (such as Greenhouse, Lever, Ashby or Workday), not on LinkedIn, Indeed or another list of jobs. Return the address of that exact post, or an empty list if you can't find it.
+Return the addresses you actually found in search results. Never make up an address.`,
   schema: Boards,
-  async apply(env, _ref, { urls }) {
+  async apply(env, ref, { urls }) {
+    if (ref.startsWith("job:")) return await settleLead(env, Number(ref.slice(4)), urls);
     const s = await getSettings(env);
-    const boards = new Map(urls.flatMap((u) => { const b = parseBoardUrl(u); return b && b.kind !== "workday" ? [[`${b.kind}/${b.token.toLowerCase()}`, b] as const] : []; }));
+    const boards = new Map(urls.flatMap((u) => { const b = parseBoardUrl(u); return b ? [[`${b.kind}/${b.token.toLowerCase()}`, b] as const] : []; }));
     let added = 0;
     for (const board of [...boards.values()].slice(0, 25)) {
       if (await env.DB.prepare("SELECT 1 FROM sources WHERE kind = ? AND token = ?").bind(board.kind, board.token).first()) continue;

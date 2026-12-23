@@ -1,4 +1,5 @@
 /** The heartbeat: runs every minute and does whatever is due. Each task has its own lease, so runs never overlap. */
+import { checkWindows } from "./accounts";
 import { BOARD_SEARCH_EVERY, discover, queueBoardSearch, queueScoring } from "./discovery";
 import { vaultHas } from "./crypto";
 import { addAction, getSettings, log } from "./db";
@@ -51,6 +52,7 @@ export async function tick(env: Env) {
     const sync = await env.DB.prepare("SELECT behind FROM mail_sync").first<{ behind: number }>();
     await runTask(env, "email", !sync || sync.behind ? 0 : interval("email", s), () => readMail(env));
   }
+  await checkWindows(env).catch((e) => log(env, "could not look at a sign-in window", errorText(e), { level: "warn" }));
   if (s.agentEnabled) {
     await runTask(env, "apply", 0, async () => { const n = await applyStep(env); return n ? `Worked on ${n} applications` : null; });
     await runTask(env, "discovery", interval("discovery", s), async () => { const found = await discover(env); return `${found}. Sent ${await queueScoring(env)} to Claude for scoring.`; });

@@ -145,14 +145,15 @@ Never invent or stretch experience, numbers, dates or qualifications. If the pro
 Every answer needs evidence copied word for word from the profile. For prose, write 60 to 150 plain words unless the question says otherwise, make every claim about the candidate traceable to the profile, and follow writingNotes.
 Return one entry for each question key.`,
   schema: Reply,
-  async apply(env, ref, reply) {
+  async apply(env, ref, reply, input) {
     const app = await getApp(env, Number(ref));
     if (!app || app.status !== "thinking") return;
     const [job, profile] = await Promise.all([getJob(env, app.job_id), getProfile(env)]);
     if (!job || !profile) return;
     const fields = parseFields(app), answers = parseAnswers(app), facts = profileText(profile.value);
     const asked = fields.filter((f) => !answers[f.key] && !isSensitive(f.label));
-    const missed = asked.filter((f) => f.required && f.type !== "file" && f.type !== "checkbox" && !reply.answers.some((a) => a.key === f.key));
+    const questions = new Set((input.questions as { key: string }[] | undefined ?? []).map((q) => q.key));
+    const missed = asked.filter((f) => questions.has(f.key) && f.required && f.type !== "file" && f.type !== "checkbox" && !reply.answers.some((a) => a.key === f.key));
     if (missed.length) throw new RejectedAnswer(`Missing an entry for: ${missed.map((f) => f.key).join(", ")}`);
     for (const a of reply.answers) {
       const field = asked.find((f) => f.key === a.key);

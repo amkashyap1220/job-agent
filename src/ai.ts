@@ -51,14 +51,14 @@ async function ask(env: Env, settings: Settings, q: { purpose: string; system: s
 }
 
 /** Web search limited to the given sites. Returns the addresses found, not Claude's words. */
-async function searchUrls(env: Env, settings: Settings, query: string, domains: string[]): Promise<string[]> {
+async function searchUrls(env: Env, settings: Settings, query: string, domains?: string[]): Promise<string[]> {
   await guard(env, settings);
   const client = new Anthropic({ apiKey: env.ANTHROPIC_API_KEY });
   const res = await client.messages.create({
     model: settings.apiModel,
     max_tokens: 4000,
     output_config: { effort: "low" },
-    tools: [{ type: "web_search_20260318", name: "web_search", max_uses: 4, allowed_domains: domains, allowed_callers: ["direct"] }],
+    tools: [{ type: "web_search_20260318", name: "web_search", max_uses: 4, ...(domains ? { allowed_domains: domains } : { blocked_domains: ["linkedin.com", "indeed.com", "glassdoor.com", "ziprecruiter.com"] }), allowed_callers: ["direct"] }],
     messages: [{ role: "user", content: `Search the web for current job posts: ${query}. Then reply with only the word done.` }],
   });
   await record(env, "boards", settings.apiModel, res.usage, (res.usage.server_tool_use?.web_search_requests ?? 0) * 0.01);

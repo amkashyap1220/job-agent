@@ -2,7 +2,7 @@ export interface Env {
   DB: D1Database;
   FILES: R2Bucket;
   ASSETS: Fetcher;
-  BROWSER: Fetcher;
+  BROWSER: BrowserRun;
   /** The scheduled Claude task sends this in X-Agent-Key */
   AGENT_KEY?: string;
   MASTER_KEY?: string;

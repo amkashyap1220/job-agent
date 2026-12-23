@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Accounts from "../Accounts.svelte";
   import Load from "../Load.svelte";
   import { act, ago, api, KIND, route, say } from "../lib.svelte";
   import { MODELS, type Settings } from "../../src/schema";
@@ -47,9 +48,10 @@
     <section><h2>Notification address</h2><p class="muted">A webhook from ntfy, Discord or Slack. Messages only say how many items need you.</p>
       {#if d.webhook}<div class="row"><span>Set</span><button onclick={() => act(() => api("/webhook", "DELETE"), "Removed", refresh)}>Remove</button></div>
       {:else}<form class="add" onsubmit={async (e) => { e.preventDefault(); if (await act(() => api("/webhook", "PUT", { address: hook }), "A test message was sent", refresh)) hook = ""; }}><input type="url" required aria-label="Webhook address" placeholder="https://" bind:value={hook}><button>Save and test</button></form>{/if}</section>
-    <section><h2>Career sites</h2><p class="muted">Paste the address of a company's job page on Greenhouse, Lever, Ashby, SmartRecruiters, Recruitee or Workday.</p>
-      <form class="add three" onsubmit={async (e) => { e.preventDefault(); if (await act(() => api("/sources", "POST", { url: site, company }), "Added", refresh)) { site = ""; company = ""; } }}><input type="url" required aria-label="Career site address" placeholder="https://jobs.lever.co/company" bind:value={site}><input aria-label="Company name" placeholder="Company name" bind:value={company}><button>Add</button></form>
+    <section><h2>Career sites</h2><p class="muted">Paste a company's career page, such as careers.company.com. The agent looks for the job system behind it and reads Greenhouse, Lever, Ashby, SmartRecruiters, Recruitee and Workday.</p>
+      <form class="add three" onsubmit={async (e) => { e.preventDefault(); if (await act(() => api("/sources", "POST", { url: site, company }), "Added", refresh)) { site = ""; company = ""; } }}><input type="url" required aria-label="Career site address" placeholder="https://careers.company.com" bind:value={site}><input aria-label="Company name" placeholder="Company name" bind:value={company}><button>Add</button></form>
       {#if d.sources.length}<div class="scroll"><table><thead><tr><th>Company</th><th>Site</th><th>Jobs found</th><th>Last read</th><th></th></tr></thead><tbody>{#each d.sources as x (x.id)}<tr><td>{x.company}{#if x.found_by === "agent"}<span class="muted small"> (found by the agent)</span>{/if}</td><td>{KIND[x.kind]}</td><td class="num">{x.jobs}</td><td>{x.last_error ?? ago(x.last_ok_at)}</td><td><button onclick={() => act(() => api(`/sources/${x.id}`, "PUT", { enabled: !x.enabled }), "", refresh)}>{x.enabled ? "Turn off" : "Turn on"}</button></td></tr>{/each}</tbody></table></div>{/if}</section>
+    <Accounts />
   {/snippet}
 </Load>
 <style>

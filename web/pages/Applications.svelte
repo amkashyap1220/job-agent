@@ -7,7 +7,7 @@
   let search = $state(""), show = $state(route.now.query.get("show") ?? ""), by = $state<Key>("date"), down = $state(true);
   const cols: [Key, string][] = [["company", "Company"], ["title", "Position"], ["date", "Date"], ["score", "Score"], ["status", "Status"]];
   const val = (a: A, k: Key) => (k === "date" ? a.submitted_at ?? a.created_at : k === "status" ? STATUS[a.status]!.name : a[k] ?? -1);
-  const groups: Record<string, string[]> = { waiting: ["submitted", "assessment", "interview"], you: ["needs_input", "awaiting_approval", "filled", "manual", "unverified"] };
+  const groups: Record<string, string[]> = { waiting: ["submitted", "assessment", "interview"], you: ["sign_in", "needs_input", "awaiting_approval", "filled", "manual", "unverified"] };
   function rows(all: A[]) {
     const q = search.trim().toLowerCase();
     return all.filter((a) => (!q || `${a.company} ${a.title}`.toLowerCase().includes(q)) && (!show || (groups[show] ?? [show]).includes(a.status)))

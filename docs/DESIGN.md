@@ -21,12 +21,17 @@ GitHub Actions only tests and deploys. It is not the scheduler: its timers can s
 | --- | --- | --- |
 | Greenhouse, Lever, Ashby | Yes | Yes |
 | SmartRecruiters, Recruitee | Yes | No, prepares a link |
-| Workday | Yes, where robots.txt allows it | No: every employer needs its own account |
-| LinkedIn | Only from alert emails and links you paste | No: its rules forbid bots |
+| Workday | Yes, where robots.txt allows it | Yes, after you press Create Account or Sign In |
+| A company's own career page | Yes, when it leads to one of the sites above | As above |
+| LinkedIn | Only from alert emails and links you paste | No: its rules forbid bots. Claude looks for the same job on the employer's own site, and the agent applies there |
 
+- **Workday accounts.** Each employer has its own. Workday's account page is reported to have a field meant only for bots and a click check on its button, so the agent does not press that button. It opens a browser window with your email and a new password filled in, you press Create Account or Sign In, and the agent carries on. It opens the verification email's link itself, only when the link leads to that employer's own Workday site.
+- **Workday's terms.** Its [site terms](https://www.workday.com/en-us/legal/site-terms.html) forbid applications that interact with its sites without written consent. They cover workday.com and pages that refer to them. Whether employers' career sites do is unclear, and each employer may have terms of its own.
+- **The first Workday application waits for you.** Until one has gone through, the agent fills in the form and shows you the picture before sending, whatever the approval setting.
+- **A Workday test run leaves a draft.** Workday saves each page as it is filled in, so the employer's site keeps an unfinished application.
 - It stops at any CAPTCHA, sign-in or security check and hands the job over. Browser Run always identifies itself as a bot, and the agent does nothing to hide that, so some employers will turn it away.
 - Form filling is tested against copies of typical forms. Real forms vary, which is why it starts in test mode.
-- A half-filled form can't be resumed. The agent keeps the answers and fills in the form again from the start.
+- Except on Workday, a half-filled form can't be resumed. The agent keeps the answers and fills in the form again from the start.
 
 ## Rules the code enforces
 
@@ -41,9 +46,12 @@ GitHub Actions only tests and deploys. It is not the scheduler: its timers can s
 
 `queued > preparing > thinking > needs_input > awaiting_approval > approved > submitting > submitted > assessment / interview / offer / rejected`
 
-Side exits: `filled` (test run, waiting for your yes), `manual` (you apply), `unverified` (submit was pressed, nothing confirmed it), `failed`, `withdrawn`.
+A Workday form goes round `queued > preparing > thinking / needs_input` until its last page, because each page shows its questions only once the one before is filled in.
+
+Side exits: `sign_in` (you sign in to the employer's site), `filled` (test run, waiting for your yes), `manual` (you apply), `unverified` (submit was pressed, nothing confirmed it), `failed`, `withdrawn`.
 
 ## Not built yet
 
+- Other application sites, in the order planned: SmartRecruiters and Recruitee (jobs are already found, and no account is needed), Oracle Recruiting, SuccessFactors, iCIMS.
 - Sending replies from the dashboard. Drafts are shown, and you send them from Gmail.
 - Outlook, cover letter uploads, and choosing a resume per job.

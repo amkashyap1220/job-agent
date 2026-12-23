@@ -20,7 +20,7 @@
     {#if adding}
       <form class="panel stack" onsubmit={async (e) => { e.preventDefault(); if (await act(post("", job), "Job added", refresh)) { job = { ...blank }; adding = false; } }}>
         <label><span>Link to the job</span><input type="url" required bind:value={job.url} placeholder="https://"></label>
-        <p class="muted small">Greenhouse, Lever and Ashby links fill in the rest by themselves. For LinkedIn and others, enter the details and paste the description.</p>
+        <p class="muted small">Greenhouse, Lever, Ashby and Workday links, and most company career pages, fill in the rest by themselves. For LinkedIn, enter the company and title. Claude then looks for the job on the employer's own site.</p>
         <div class="grid2"><label><span>Company</span><input bind:value={job.company}></label><label><span>Job title</span><input bind:value={job.title}></label><label><span>Location</span><input bind:value={job.location}></label></div>
         <label><span>Description</span><textarea rows="6" bind:value={job.description}></textarea></label>
         <label class="check"><input type="checkbox" bind:checked={job.alreadyApplied}> I already applied to this job</label>

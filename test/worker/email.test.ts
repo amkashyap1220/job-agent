@@ -242,7 +242,7 @@ describe("dashboard API", () => {
   it("explains bad settings and bad answers", async () => {
     await ready();
     expect((await call("/settings", "PUT", { minScore: 500 })).status).toBe(400);
-    expect((await call("/sources", "POST", { url: "https://www.linkedin.com/company/x" })).body.error).toMatch(/not a career site/);
+    expect((await call("/sources", "POST", { url: "https://www.linkedin.com/company/x" })).body.error).toMatch(/forbids bots/);
     expect((await call("/nope")).status).toBe(404);
   });
   it("shows an overview", async () => {

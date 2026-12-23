@@ -46,7 +46,7 @@ export function until(t: number) {
 
 export const STATUS: Record<string, { name: string; tone: "plain" | "busy" | "you" | "good" | "bad" }> = {
   queued: { name: "Queued", tone: "busy" }, preparing: { name: "Preparing", tone: "busy" }, thinking: { name: "With Claude", tone: "busy" },
-  needs_input: { name: "Needs answers", tone: "you" }, awaiting_approval: { name: "Needs approval", tone: "you" }, approved: { name: "Approved", tone: "busy" },
+  sign_in: { name: "Needs sign-in", tone: "you" }, needs_input: { name: "Needs answers", tone: "you" }, awaiting_approval: { name: "Needs approval", tone: "you" }, approved: { name: "Approved", tone: "busy" },
   submitting: { name: "Filling in", tone: "busy" }, filled: { name: "Filled in, not sent", tone: "you" }, manual: { name: "Apply yourself", tone: "you" }, unverified: { name: "Sent? Check", tone: "you" },
   submitted: { name: "Applied", tone: "plain" }, assessment: { name: "Assessment", tone: "good" }, interview: { name: "Interview", tone: "good" }, offer: { name: "Offer", tone: "good" },
   rejected: { name: "Rejected", tone: "bad" }, withdrawn: { name: "Withdrawn", tone: "plain" }, failed: { name: "Failed", tone: "bad" },

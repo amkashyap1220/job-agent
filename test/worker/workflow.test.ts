@@ -126,7 +126,7 @@ describe("preparing", () => {
     const b = await start(); await prepare(env, (await env.DB.prepare("SELECT * FROM applications WHERE id = ?").bind(b).first<any>())!);
     expect(await status(b)).toBe("approved");
   });
-  it.each([["LinkedIn", { kind: "alert", url: "https://www.linkedin.com/jobs/view/1" }, /LinkedIn does not allow bots/], ["Workday", { kind: "workday" }, /own account/]])("hands %s to Alex", async (_n, over, why) => {
+  it.each([["LinkedIn", { kind: "alert", url: "https://www.linkedin.com/jobs/view/1" }, /LinkedIn does not allow bots/], ["SmartRecruiters", { kind: "smartrecruiters" }, /can't fill in/]])("hands %s to Alex", async (_n, over, why) => {
     await ready(); const id = await start(over); await applyStep(env);
     expect(await status(id)).toBe("manual");
     expect((await actions("manual"))[0].detail).toMatch(why);
