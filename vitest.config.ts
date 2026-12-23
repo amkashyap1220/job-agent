@@ -14,7 +14,7 @@ export default defineConfig({
         test: { name: "worker", include: ["test/worker/**/*.test.ts"], setupFiles: ["test/worker/setup.ts"] },
       },
       // Form filling, in a real Chrome against copies of typical application forms
-      { test: { name: "forms", include: ["test/forms/**/*.test.ts"], testTimeout: 60_000 } },
+      { test: { name: "forms", include: ["test/forms/**/*.test.ts"], testTimeout: 60_000, hookTimeout: 60_000 } },
     ],
   },
 });
