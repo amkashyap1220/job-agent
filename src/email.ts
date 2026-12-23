@@ -97,7 +97,9 @@ export const importWork: Work<typeof Import> = {
     const emails = input.emails as (Shown & { id: string })[];
     const missing = emails.filter((e) => !answer.readings.some((r) => r.emailId === e.id));
     if (missing.length) throw new RejectedAnswer(`Missing an entry for: ${missing.map((e) => e.id).join(", ")}`);
-    for (const e of emails) await applyReading(env, e.id, answer.readings.find((r) => r.emailId === e.id)!, e, offered(input));
+    const read = emails.map((e) => ({ e, r: answer.readings.find((r) => r.emailId === e.id)! }));
+    // Emails that show an application first, so the others have something to match
+    for (const { e, r } of read.sort((a, b) => Number(b.r.candidateApplied) - Number(a.r.candidateApplied))) await applyReading(env, e.id, r, e, offered(input));
   },
 };
 
@@ -116,12 +118,13 @@ async function applyReading(env: Env, id: string, r: z.infer<typeof Base> & { su
   // Only applications Claude was shown
   let app = r.applicationId !== null && offeredIds.has(r.applicationId) ? await getApp(env, r.applicationId) : null;
   let from = step?.from ?? [], several = false, added = false;
-  if (!app && step && r.candidateApplied && company) {
+  if (!app && step && company && (r.candidateApplied || role)) {
     const match = await findApplied(env, company, role);
     several = match.several; app = match.app;
-    if (app && match.exact) from = [...from, ...PENDING];
-    if (app && !match.sure) sure = false;
-    if (!app && !several && sure) {
+    if (app && match.exact && r.candidateApplied) from = [...from, ...PENDING];
+    // An email that doesn't show Alex applied has to name the exact job
+    if (app && (!match.sure || (!r.candidateApplied && !match.exact))) sure = false;
+    if (!app && !several && sure && r.candidateApplied) {
       app = await addApplied(env, { company, role, status: step.to, at: email.received_at, url: link, note: r.summary });
       added = Boolean(app);
     }
@@ -140,11 +143,14 @@ async function applyReading(env: Env, id: string, r: z.infer<typeof Base> & { su
     if (r.kind === "confirmation" && app.by_hand && app.submitted_at && email.received_at < app.submitted_at) await updateApp(env, app.id, { submitted_at: email.received_at });
   }
 
-  const about = { detail: r.summary, emailId: id, ...(app ? { applicationId: app.id } : {}), payload: { url: link, suggestedReply: r.suggestedReply, suggestedStatus: step?.to } };
+  const about = { detail: r.summary, emailId: id, ...(app ? { applicationId: app.id } : {}), payload: { url: link, suggestedReply: r.suggestedReply, suggestedStatus: step?.to, ...(app && !moved && from.includes(app.status) ? { unsure: true } : {}) } };
+  // A second email saying the same thing, such as a reminder, isn't a second to-do
+  const told = async (kind: string, title: string) => Boolean(await env.DB.prepare("SELECT 1 FROM action_items WHERE status = 'open' AND kind = ? AND title = ? AND application_id IS ? AND email_id IS NOT NULL").bind(kind, title, app?.id ?? null).first());
+  const tell = async (kind: string, title: string) => { if (!await told(kind, title)) await addAction(env, { kind, title, ...about, dedupe: `email:${id}` }); };
   // Nobody needs a to-do about an interview request from last month
   const recent = email.received_at > now() - 14 * DAY, asks = TITLES[r.kind];
-  if (recent && asks) await addAction(env, { kind: r.kind, title: `${asks}: ${email.subject}`, ...about, dedupe: `email:${id}` });
-  else if (recent && r.needsReply && !["job_alert", "other"].includes(r.kind)) await addAction(env, { kind: "recruiter", title: `Needs a reply: ${email.subject}`, ...about, dedupe: `email:${id}` });
+  if (recent && asks) await tell(r.kind, `${asks}: ${email.subject}`);
+  else if (recent && r.needsReply && !["job_alert", "other"].includes(r.kind)) await tell("recruiter", `Needs a reply: ${email.subject}`);
   if (moved || !step || (recent && asks)) return;
 
   // A likely but uncertain change is a question for Alex, not a status change

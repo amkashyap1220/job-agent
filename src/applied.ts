@@ -5,16 +5,25 @@ import type { Env } from "./env";
 import { fingerprint, norm, now } from "./util";
 
 export const NO_ROLE = "Position not named in the email";
-interface Known { id: number; status: string; by_hand: number; title: string; role: string }
+interface Known { id: number; status: string; by_hand: number; company: string; title: string; role: string }
 
 const split = (print: string) => { const i = print.indexOf("|"); return { company: print.slice(0, i), role: print.slice(i + 1) }; };
 async function atCompany(env: Env, company: string, exceptJob = 0): Promise<Known[]> {
-  const { results } = await env.DB.prepare(`SELECT a.id, a.status, a.by_hand, j.title, j.fingerprint FROM applications a JOIN jobs j ON j.id = a.job_id
+  const { results } = await env.DB.prepare(`SELECT a.id, a.status, a.by_hand, j.company, j.title, j.fingerprint FROM applications a JOIN jobs j ON j.id = a.job_id
     WHERE substr(j.fingerprint, 1, ?1) = ?2 AND j.id != ?3 AND a.status != 'withdrawn' ORDER BY a.id`).bind(company.length + 1, `${company}|`, exceptJob).all<Known & { fingerprint: string }>();
   return results.map((r) => ({ ...r, role: split(r.fingerprint).role }));
 }
 /** "Software Engineer" and "Software Engineer, Billing": one title holds every word of the other */
 const alike = (a: string, b: string) => { const x = new Set(a.split(" ")), y = new Set(b.split(" ")); return [...x].every((w) => y.has(w)) || [...y].every((w) => x.has(w)); };
+
+/** "Beta" and "Beta Trading": emails often shorten a company's name. It may still be another company, so this is only ever a question. */
+const shortened = (a: string, b: string) => a !== b && Boolean(a && b) && (a.startsWith(`${b} `) || b.startsWith(`${a} `));
+async function nearCompany(env: Env, company: string, role: string, exceptJob = 0): Promise<Known[]> {
+  if (!company || !role) return [];
+  const { results } = await env.DB.prepare(`SELECT a.id, a.status, a.by_hand, j.company, j.title, j.fingerprint FROM applications a JOIN jobs j ON j.id = a.job_id
+    WHERE j.id != ? AND a.status != 'withdrawn' ORDER BY a.id`).bind(exceptJob).all<Known & { fingerprint: string }>();
+  return results.map((r) => ({ ...r, ...split(r.fingerprint), company: r.company, short: split(r.fingerprint).company })).filter((r) => shortened(r.short, company) && r.role === role);
+}
 
 /** Why this job looks already applied to, or null. Alex can still say it is a different job. */
 export async function alreadyApplied(env: Env, job: JobRow): Promise<string | null> {
@@ -23,7 +32,9 @@ export async function alreadyApplied(env: Env, job: JobRow): Promise<string | nu
   if (known.some((k) => k.role === role)) return "You already have an application for this title at this company";
   // Titles in emails are often shortened or missing, so those are compared more loosely
   const near = known.find((k) => k.by_hand && (!k.role || alike(k.role, role)));
-  return near ? `You may have applied to this already: ${near.role ? `“${near.title}”` : "an application whose position was not named"} at this company` : null;
+  if (near) return `You may have applied to this already: ${near.role ? `“${near.title}”` : "an application whose position was not named"} at this company`;
+  const [other] = await nearCompany(env, company, role, job.id);
+  return other ? `You may have applied to this already: “${other.title}” at ${other.company}` : null;
 }
 
 export interface Match { app: AppRow | null; exact: boolean; sure: boolean; several: boolean }
@@ -32,6 +43,10 @@ export async function findApplied(env: Env, company: string, role: string): Prom
   const print = split(fingerprint(company, role)), known = print.company ? await atCompany(env, print.company) : [];
   const exact = known.filter((k) => print.role && k.role === print.role);
   const pool = exact.length ? exact : known.filter((k) => !print.role || !k.role || alike(k.role, print.role));
+  if (!pool.length) {
+    const near = await nearCompany(env, print.company, print.role);
+    return { app: near.length === 1 ? await getApp(env, near[0]!.id) : null, exact: false, sure: false, several: near.length > 1 };
+  }
   const one = pool.length === 1 ? pool[0]! : null;
   return { app: one && await getApp(env, one.id), exact: exact.length === 1, sure: Boolean(one) && (exact.length === 1 || !print.role || !one!.role), several: pool.length > 1 };
 }
@@ -69,4 +84,24 @@ export async function importing(env: Env): Promise<boolean> {
   if (await env.DB.prepare("SELECT 1 FROM thinking WHERE kind = 'import' AND status IN ('waiting', 'claimed')").first()) return true;
   if (!(await getSettings(env)).emailEnabled || !await vaultHas(env, "gmail")) return false;
   return !await env.DB.prepare("SELECT 1 FROM mail_sync WHERE imported = 1").first();
+}
+
+const STAGES = ["submitted", "assessment", "interview", "offer", "rejected"];
+/** Alex says two entries are one application. The one found in email goes, and its emails and history move over. */
+export async function mergeApplied(env: Env, from: AppRow, into: AppRow, actor: string): Promise<string | null> {
+  const job = (await env.DB.prepare("SELECT kind, company, title FROM jobs WHERE id = ?").bind(from.job_id).first<{ kind: string; company: string; title: string }>())!;
+  if (from.id === into.id || job.kind !== "email") return "Only an application that was found in your email can be joined to another";
+  if (![...STAGES, "unverified", "manual"].includes(into.status)) return "The agent is still working on the other application";
+  const later = STAGES.indexOf(from.status) > STAGES.indexOf(into.status);
+  const first = Math.min(from.submitted_at ?? Infinity, into.submitted_at ?? Infinity);
+  await log(env, "joined two entries for one application", `${job.title} at ${job.company}`, { applicationId: into.id, actor });
+  await env.DB.batch([
+    env.DB.prepare("UPDATE emails SET application_id = ? WHERE application_id = ?").bind(into.id, from.id),
+    env.DB.prepare("UPDATE action_items SET application_id = ? WHERE application_id = ?").bind(into.id, from.id),
+    env.DB.prepare("UPDATE application_events SET application_id = ? WHERE application_id = ? AND to_status != 'submitted'").bind(into.id, from.id),
+    env.DB.prepare("UPDATE applications SET status = ?, submitted_at = ?, updated_at = ? WHERE id = ?").bind(later ? from.status : into.status, Number.isFinite(first) ? first : null, now(), into.id),
+    env.DB.prepare("DELETE FROM applications WHERE id = ?").bind(from.id),
+    env.DB.prepare("DELETE FROM jobs WHERE id = ? AND kind = 'email'").bind(from.job_id),
+  ]);
+  return null;
 }

@@ -9,7 +9,8 @@
   interface D { app: { id: number; status: string; error: string | null; screenshot_key: string | null; submit_intent_at: number | null; by_hand: number; updated_at: number; fields: Field[]; answers: Answers }; job: { kind: string; company: string; title: string; location: string; url: string; score: number | null; assessment: Assessment | null }; events: { to_status: string; note: string | null; at: number }[]; emails: { id: string; thread_id: string; sender: string; subject: string; received_at: number; summary: string }[]; actions: { id: number; title: string }[]; sends: boolean }
   const FROM: Record<string, string> = { profile: "From your profile", library: "You approved this before", ai: "Written by Claude", user: "Your answer", resume: "Your resume file" };
   const edits = $state<Record<string, string | string[]>>({});
-  let remember = $state(true), status = $state(""), busy = $state(false);
+  interface Other { id: number; company: string; title: string; status: string }
+  let remember = $state(true), status = $state(""), other = $state(0), busy = $state(false);
   const post = (path: string, data: unknown = {}) => api(`/applications/${id}${path}`, "POST", data);
   const once = async (work: () => Promise<unknown>) => { busy = true; await work(); busy = false; };
 </script>
@@ -62,6 +63,17 @@
           <button disabled={!status || busy} onclick={() => once(() => act(() => post("/status", { status }), "Status updated", refresh))}>Update</button>
           {#if ["failed", "manual"].includes(app.status) && !app.submit_intent_at}<button disabled={busy} onclick={() => once(() => act(() => post("/retry"), "The agent will try again", refresh))}>Let the agent try again</button>{/if}
         </div>
+        {#if job.kind === "email"}
+          <Load load={() => api<Other[]>("/applications")}>
+            {#snippet children(all: Other[])}
+              <p>Is this the same application as another one? Its emails and history move there, and this entry goes away.</p>
+              <div class="row">
+                <select class="auto" aria-label="The other application" bind:value={other}><option value={0} disabled>Choose the other one…</option>{#each all.filter((o) => o.id !== app.id) as o (o.id)}<option value={o.id}>{o.title}, {o.company}</option>{/each}</select>
+                <button disabled={!other || busy} onclick={() => once(() => act(async () => { await post("/join", { into: other }); location.hash = `#/applications/${other}`; }, "Joined", async () => undefined))}>Join them</button>
+              </div>
+            {/snippet}
+          </Load>
+        {/if}
       </section>
     </div>
   {/snippet}

@@ -3,7 +3,7 @@ import { z } from "zod";
 import { spentThisMonth } from "./ai";
 import { fit } from "./answers";
 import { vaultDelete, vaultHas, vaultPut } from "./crypto";
-import { addApplied } from "./applied";
+import { addApplied, mergeApplied } from "./applied";
 import { closeActions, getApp, getJob, getProfile, getSettings, log, moveApp, parseAnswers, parseFields, saveProfile, saveSettings, updateApp, type AppRow, type ResumeRow } from "./db";
 import { addJob, addSource, UserError } from "./discovery";
 import type { Env } from "./env";
@@ -122,6 +122,12 @@ const routes: [string, RegExp, Handler][] = [
     const sent = status !== "withdrawn" && status !== "manual";
     await moveApp(c.env, app.id, app.status, status, "Set by you", { ...(sent && !app.submitted_at ? { submitted_at: now() } : {}), ...(sent && app.status === "manual" ? { by_hand: 1 } : {}) }, c.actor);
     await closeActions(c.env, app.id);
+    await closeActions(c.env, app.id, ["status_check"]);   // these come from an email, and are now settled
+  }],
+  ["POST", /^\/applications\/(\d+)\/join$/, async (c) => {
+    const { into } = await body(c, z.object({ into: z.number().int() }));
+    const problem = await mergeApplied(c.env, await needApp(c), (await getApp(c.env, into)) ?? bad("That application no longer exists"), c.actor);
+    if (problem) bad(problem);
   }],
   ["GET", /^\/applications\/(\d+)\/screenshot$/, async (c) => {
     const app = await needApp(c), file = app.screenshot_key && await c.env.FILES.get(app.screenshot_key);

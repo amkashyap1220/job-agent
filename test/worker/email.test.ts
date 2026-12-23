@@ -168,6 +168,37 @@ describe("applications Alex sent without the agent", () => {
     await answerNext({ readings: [read({ emailId: "m0", company: "Beta", evidence: t }), read({ emailId: "m1", kind: "rejection", company: "Beta", role: "Developer", evidence: NO })] });
     expect(await apps()).toMatchObject([{ title: "Developer", status: "rejected" }]);
   });
+  it("asks when an email shortens the company's name, instead of adding a second application", async () => {
+    const t = "Beta has invited you to a test for the Developer role.";
+    await connect([[2, "a@beta.example", "Your test", t], [1, "a@beta.example", "Your test", t]]);
+    const first = (await addApplied(env, { company: "Beta Trading", role: "Developer", status: "submitted", at: 1, url: "", note: "" }))!;
+    await tick(env);
+    await answerNext({ readings: ["m0", "m1"].map((emailId) => read({ emailId, kind: "assessment", company: "Beta", role: "Developer", evidence: t })) });
+    expect(await apps()).toMatchObject([{ id: first.id, status: "submitted" }]);
+    const [item, ...more] = await actions(); expect(more).toEqual([]);
+    expect(item).toMatchObject({ kind: "assessment", application_id: first.id }); expect(JSON.parse(item.payload)).toMatchObject({ unsure: true, suggestedStatus: "assessment" });
+    expect(await queueApplication(env, await job({ fingerprint: "beta|developer" }), "agent")).toHaveProperty("reason");
+    expect(await queueApplication(env, await job({ fingerprint: "betamax|developer" }), "agent")).toHaveProperty("id");
+  });
+  it("links an interview request that names the job but doesn't say Alex applied, even if it is read first", async () => {
+    const hi = "We would like to interview you for Developer at Beta.";
+    await connect([[20, "a@beta.example", "Thanks", T], [2, "b@beta.example", "Interview", hi]]); await tick(env);
+    await answerNext({ readings: [read({ emailId: "m1", kind: "interview", company: "Beta", role: "Developer", evidence: hi, candidateApplied: false }), read({ emailId: "m0", company: "Beta", role: "Developer", evidence: T })] });
+    const [a] = await apps(); expect(a.status).toBe("interview");
+    expect((await actions("interview"))[0].application_id).toBe(a.id);
+  });
+  it("joins two entries for one application", async () => {
+    await ready();
+    const add = async (company: string, status: string, at: number) => (await addApplied(env, { company, role: "Developer", status, at, url: "", note: "" }))!.id;
+    const a = await add("Beta Trading", "submitted", 5), b = await add("Beta", "assessment", 9);
+    await env.DB.prepare("INSERT INTO emails (id, thread_id, sender, subject, received_at, kind, created_at, application_id) VALUES ('m1', 't1', 'x', 'x', 9, 'assessment', 1, ?)").bind(b).run();
+    expect((await call(`/applications/${b}/join`, "POST", { into: a })).status).toBe(200);
+    expect(await apps()).toMatchObject([{ id: a, status: "assessment", submitted_at: 5, company: "Beta Trading" }]);
+    const seen = (await call(`/applications/${a}`)).body; expect(seen.emails).toHaveLength(1);
+    expect(seen.events.map((e: any) => e.to_status)).toEqual(["submitted", "assessment"]);
+    const mine = await queueApplication(env, await job({ fingerprint: "gamma|developer" }), "agent") as { id: number };
+    expect((await call(`/applications/${mine.id}/join`, "POST", { into: a })).status).toBe(400);
+  });
   it("asks which one when two applications could fit", async () => {
     await connect([[5, "a@beta.example", "Update", "Beta will not move forward."]]);
     for (const role of ["Developer", "Designer"]) await addApplied(env, { company: "Beta", role, status: "submitted", at: 1, url: "", note: "" });
