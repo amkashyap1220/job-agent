@@ -126,7 +126,7 @@ describe("preparing", () => {
     const b = await start(); await prepare(env, (await env.DB.prepare("SELECT * FROM applications WHERE id = ?").bind(b).first<any>())!);
     expect(await status(b)).toBe("approved");
   });
-  it.each([["LinkedIn", { kind: "alert", url: "https://www.linkedin.com/jobs/view/1" }, /LinkedIn does not allow bots/], ["SmartRecruiters", { kind: "smartrecruiters" }, /can't fill in/]])("hands %s to Alex", async (_n, over, why) => {
+  it.each([["LinkedIn", { kind: "alert", url: "https://www.linkedin.com/jobs/view/1" }, /LinkedIn does not allow bots/], ["SmartRecruiters", { kind: "smartrecruiters" }, /security check/], ["iCIMS", { kind: "alert", url: "https://careers-beta.icims.com/jobs/1/dev/job" }, /iCIMS does not allow bots/], ["an unknown site", { kind: "alert", url: "https://noticims.com/1" }, /can't fill in/]])("hands %s to Alex", async (_n, over, why) => {
     await ready(); const id = await start(over); await applyStep(env);
     expect(await status(id)).toBe("manual");
     expect((await actions("manual"))[0].detail).toMatch(why);
@@ -188,6 +188,18 @@ describe("sending", () => {
     expect((await actions("approval"))[0].title).toMatch(/^Applied already\?/);
     await call(`/applications/${a}/approve`, "POST", {}); await applyStep(env);
     expect([await status(a), p.pressed()]).toEqual(["submitted", 2]);
+  });
+  it("shows Alex the first Recruitee form, then sends the next ones without asking", async () => {
+    await ready({ submitMode: "live", approval: "known_answers" });
+    const p = page({ after: "Thank you for applying!", posts: true });
+    vi.spyOn(browser, "readFields").mockResolvedValue({ fields: [{ key: "candidate.name", label: "Full name", type: "text", required: true, options: [], aliases: [], widget: "input" }] });
+    const over = (n: string) => ({ kind: "recruitee", external_id: `beta/${n}`, url: `https://beta.recruitee.com/o/${n}`, title: n, fingerprint: `beta|${n}` });
+    const a = await start(over("developer")); await applyStep(env); await applyStep(env);
+    expect([await status(a), p.pressed()]).toEqual(["filled", 0]);
+    await call(`/applications/${a}/send`, "POST", {}); await applyStep(env);
+    expect([await status(a), p.pressed()]).toEqual(["submitted", 1]);
+    const b = await start(over("designer")); await applyStep(env); await applyStep(env);
+    expect([await status(b), p.pressed()]).toEqual(["submitted", 2]);
   });
   it("records a confirmed application", async () => {
     const p = page({ after: "Thank you for applying!", posts: true }), id = await approved();

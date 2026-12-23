@@ -17,7 +17,7 @@
  */
 import type { Locator, Page } from "@cloudflare/playwright";
 import { isSensitive, resolve, type LibraryAnswer } from "./answers";
-import { applyUrl, browser, FILLABLE, loadResume, saveScreenshot } from "./browser";
+import { applyUrl, browser, FILLABLE, loadResume, saveScreenshot, whyNot } from "./browser";
 import { askToSignIn, hostOf, loadCookies, saveCookies } from "./accounts";
 import { alreadyApplied, importing } from "./applied";
 import { addAction, closeActions, defaultResume, getApp, getJob, getProfile, getSettings, log, moveApp, parseAnswers, parseFields, updateApp, type AppRow, type JobRow, type ResumeRow } from "./db";
@@ -29,6 +29,8 @@ import { wizard, workdaySubmit, type Walk } from "./workday";
 import { errorText, getJson, htmlToText, MINUTE, norm, now, startOfDay } from "./util";
 
 const MAX_ATTEMPTS = 3;
+/** Sites whose forms were only ever tested on a copy */
+const UNPROVEN = ["workday", "recruitee"];
 const NO_ASK = "Every answer was approved before", WAITING = "waiting for your past applications to be read from email";
 const name = (job: JobRow) => `${job.title} at ${job.company}`;
 
@@ -108,9 +110,7 @@ export async function prepare(env: Env, app: AppRow): Promise<void> {
       await updateApp(env, app.id, { resume_id: resume.id });
     }
     if (!FILLABLE.includes(job.kind)) {
-      const why = job.url.includes("linkedin.com") ? "LinkedIn does not allow bots, so open the job and apply there yourself."
-        : "The agent can't fill in this site's form. Apply there yourself.";
-      return await manual(env, app, job, why);
+      return await manual(env, app, job, whyNot(job));
     }
 
     if (job.kind === "workday") return await prepareWorkday(env, app, job);
@@ -256,8 +256,8 @@ export async function submit(env: Env, app: AppRow): Promise<void> {
       if (await moveApp(env, app.id, "approved", "awaiting_approval", repeat, { approved_at: null })) await addAction(env, { kind: "approval", title: `Applied already? ${name(job)}`, detail: `${repeat}. Approve it only if this is a different job.`, applicationId: app.id, dedupe: `approval:${app.id}` });
       return;
     }
-    // Until one Workday application has gone through, Alex sees the filled-in form first
-    if (job.kind === "workday" && !await env.DB.prepare("SELECT 1 FROM applications a JOIN jobs j ON j.id = a.job_id WHERE j.kind = 'workday' AND a.submit_intent_at IS NOT NULL AND a.submitted_at IS NOT NULL").first()) live = false;
+    // Until one application on these sites has gone through, Alex sees the filled-in form first
+    if (UNPROVEN.includes(job.kind) && !await env.DB.prepare("SELECT 1 FROM applications a JOIN jobs j ON j.id = a.job_id WHERE j.kind = ? AND a.submit_intent_at IS NOT NULL AND a.submitted_at IS NOT NULL").bind(job.kind).first()) live = false;
   }
   if (!await moveApp(env, app.id, "approved", "submitting", live ? "" : "Filling in without sending")) return;
   app = (await getApp(env, app.id))!;

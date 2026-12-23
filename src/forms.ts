@@ -124,6 +124,19 @@ export async function readForm(page: Page): Promise<PageField[]> {
 export const match = <T extends Field>(control: PageField, fields: T[]): T | undefined =>
   fields.find((f) => control.key === f.key || control.aliases.includes(f.key.replace(/\[\]$/, ""))) ?? fields.find((f) => f.label && norm(f.label) === norm(control.label));
 
+/** Some career pages keep the form behind an "Apply" tab next to the job description */
+export async function showForm(page: Page): Promise<void> {
+  const box = page.locator("input[type=email]:visible, input[name*=email i]:visible").first();
+  if (await box.count()) return;
+  for (const role of ["tab", "link", "button"] as const) {
+    const tab = page.getByRole(role, { name: /^(apply( now| here| for this (job|position))?|application( form)?)$/i }).first();
+    if (!await tab.count()) continue;
+    await tab.click();
+    await box.waitFor({ timeout: 8000 }).catch(() => undefined);
+    return;
+  }
+}
+
 export type Blocker = { kind: "captcha" | "login" | "blocked"; message: string };
 
 /** Anything that needs a person. The agent stops here and never tries to get around it. */
@@ -266,6 +279,6 @@ export async function pressSubmit(page: Page, button = submitButton(page)): Prom
   await button.click();
   return { result: await outcome(page, before), posted };
 }
-export const submitButton = (page: Page) => page.getByRole("button", { name: /^(submit( your)?( application)?|send application|apply)$/i }).last();
+export const submitButton = (page: Page) => page.getByRole("button", { name: /^(submit( your)?( application)?|send application|send|apply)$/i }).last();
 
 export type { FieldType };

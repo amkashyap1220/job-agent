@@ -19,15 +19,16 @@ GitHub Actions only tests and deploys. It is not the scheduler: its timers can s
 
 | Site | Finds jobs | Fills in the form |
 | --- | --- | --- |
-| Greenhouse, Lever, Ashby | Yes | Yes |
-| SmartRecruiters, Recruitee | Yes | No, prepares a link |
+| Greenhouse, Lever, Ashby, Recruitee | Yes | Yes |
+| SmartRecruiters | Yes | No: it turns automated browsers away, so the agent prepares a link |
 | Workday | Yes, where robots.txt allows it | Yes, after you press Create Account or Sign In |
 | A company's own career page | Yes, when it leads to one of the sites above | As above |
+| iCIMS | No | No: its terms forbid bots on icims.com and its subdomains, where employers' portals are |
 | LinkedIn | Only from alert emails and links you paste | No: its rules forbid bots. Claude looks for the same job on the employer's own site, and the agent applies there |
 
 - **Workday accounts.** Each employer has its own. Workday's account page is reported to have a field meant only for bots and a click check on its button, so the agent does not press that button. It opens a browser window with your email and a new password filled in, you press Create Account or Sign In, and the agent carries on. It opens the verification email's link itself, only when the link leads to that employer's own Workday site.
 - **Workday's terms.** Its [site terms](https://www.workday.com/en-us/legal/site-terms.html) forbid applications that interact with its sites without written consent. They cover workday.com and pages that refer to them. Whether employers' career sites do is unclear, and each employer may have terms of its own.
-- **The first Workday application waits for you.** Until one has gone through, the agent fills in the form and shows you the picture before sending, whatever the approval setting.
+- **The first Workday and the first Recruitee application wait for you.** Until one has gone through on that site, the agent fills in the form and shows you the picture before sending, whatever the approval setting.
 - **A Workday test run leaves a draft.** Workday saves each page as it is filled in, so the employer's site keeps an unfinished application.
 - It stops at any CAPTCHA, sign-in or security check and hands the job over. Browser Run always identifies itself as a bot, and the agent does nothing to hide that, so some employers will turn it away.
 - Form filling is tested against copies of typical forms. Real forms vary, which is why it starts in test mode.
@@ -52,6 +53,9 @@ Side exits: `sign_in` (you sign in to the employer's site), `filled` (test run, 
 
 ## Not built yet
 
-- Other application sites, in the order planned: SmartRecruiters and Recruitee (jobs are already found, and no account is needed), Oracle Recruiting, SuccessFactors, iCIMS.
+- Oracle Recruiting. Oracle's [terms](https://www.oracle.com/legal/terms/) forbid robots on "the Oracle Web sites", and its own [careers site](https://www.oracle.com/careers/terms-conditions/) is under them. Whether other employers' Oracle-hosted sites are is unclear, as with Workday. Employers can also turn on hCaptcha.
+- SuccessFactors. SAP's website terms leave its cloud products out, and no rule against bots was found. It usually needs an account for each employer, and its form has to be seen before the agent can be taught to fill it in.
+- SmartRecruiters. Its candidate terms don't mention bots, but its application pages are reported to sit behind DataDome, which blocks automated browsers. The agent does not work around that.
+- iCIMS, for the reason in the table.
 - Sending replies from the dashboard. Drafts are shown, and you send them from Gmail.
 - Outlook, cover letter uploads, and choosing a resume per job.

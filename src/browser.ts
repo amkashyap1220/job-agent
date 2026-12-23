@@ -1,10 +1,19 @@
 import { launch, type Page } from "@cloudflare/playwright";
 import type { AppRow, JobRow, ResumeRow } from "./db";
 import type { Env } from "./env";
-import { findBlocker, readForm, type Blocker, type FileUpload, type PageField } from "./forms";
+import { findBlocker, readForm, showForm, type Blocker, type FileUpload, type PageField } from "./forms";
+
+/** Why the agent leaves some well-known sites to Alex. Checked December 2026; see docs/DESIGN.md. */
+export function whyNot(job: Pick<JobRow, "kind" | "url">): string {
+  const host = URL.canParse(job.url) ? new URL(job.url).hostname : "", on = (site: string) => host === site || host.endsWith(`.${site}`);
+  if (on("linkedin.com")) return "LinkedIn does not allow bots, so open the job and apply there yourself.";
+  if (on("icims.com")) return "iCIMS does not allow bots on its sites, so apply there yourself.";
+  if (job.kind === "smartrecruiters" || on("smartrecruiters.com")) return "SmartRecruiters turns automated browsers away with a security check, so apply there yourself.";
+  return "The agent can't fill in this site's form. Apply there yourself.";
+}
 
 /** Career sites whose forms the agent may fill in. Everything else is prepared for Alex to send. */
-export const FILLABLE = ["greenhouse", "lever", "ashby", "workday"];
+export const FILLABLE = ["greenhouse", "lever", "ashby", "recruitee", "workday"];
 
 export function applyUrl(job: Pick<JobRow, "kind" | "external_id" | "url">): string {
   const slash = job.external_id.lastIndexOf("/");
@@ -13,6 +22,7 @@ export function applyUrl(job: Pick<JobRow, "kind" | "external_id" | "url">): str
   if (job.kind === "greenhouse") return `https://job-boards.greenhouse.io/${token}/jobs/${id}`;
   if (job.kind === "lever") return `https://jobs.lever.co/${token}/${id}/apply`;
   if (job.kind === "ashby") return `https://jobs.ashbyhq.com/${token}/${id}/application`;
+  if (job.kind === "recruitee") return `${job.url.replace(/[?#].*$/, "").replace(/\/+$/, "")}/c/new`;
   if (job.kind === "workday") return `${job.url.replace(/\/+$/, "")}/apply/applyManually`;
   return job.url;
 }
@@ -36,6 +46,7 @@ async function open(page: Page, job: JobRow): Promise<Blocker | null> {
   // Workday's sign-in page is dealt with in src/accounts.ts
   if (blocker && !(job.kind === "workday" && blocker.kind === "login")) return blocker;
   if (res && res.status() >= 400) return { kind: "blocked", message: `The application page answered ${res.status()}. The job may be closed.` };
+  if (job.kind === "recruitee") await showForm(page);
   return null;
 }
 

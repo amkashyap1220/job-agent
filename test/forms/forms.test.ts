@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { chromium, type Browser, type Page } from "playwright-core";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
-import { fill, findBlocker, pressSubmit, readForm } from "../../src/forms";
+import { fill, findBlocker, pressSubmit, readForm, showForm } from "../../src/forms";
 import type { Answers } from "../../src/schema";
 
 let browser: Browser, page: Page & any;
@@ -65,6 +65,19 @@ it("Ashby-shaped form: yes/no buttons and no form element", async () => {
   expect(await fill(page, [], answers({ _systemfield_name: "Sam", _systemfield_resume: "resume", q9: "No" }), resume)).toEqual({ missing: [], problems: [] });
   expect((await pressSubmit(page)).result).toBe("sent");
   expect(await page.evaluate(() => (window as any).sent)).toEqual({ name: "Sam", file: "resume.pdf", yes: "No" });
+});
+
+it("Recruitee-shaped form: opens the tab, leaves the spam trap alone and sends", async () => {
+  await show("recruitee");
+  await showForm(page);
+  const fields = await readForm(page);
+  expect(fields.map((f) => [f.key, f.label, f.type, f.required])).toEqual([
+    ["candidate.name", "Full name", "text", true], ["candidate.email", "Email address", "text", true], ["candidate.phone", "Phone number", "text", true], ["candidate.cv", "CV or resume", "file", true],
+    ["candidate.openQuestionAnswers.0.flag", "Do you need a visa?", "select", true], ["candidate.openQuestionAnswers.1.content", "Why Beta?", "textarea", false],
+  ]);
+  expect(await fill(page, fields, answers({ "candidate.name": "Sam Rivera", "candidate.email": "sam@example.com", "candidate.phone": "312-555-0100", "candidate.cv": "resume", "candidate.openQuestionAnswers.0.flag": "No" }), resume)).toEqual({ missing: [], problems: [] });
+  expect((await pressSubmit(page)).result).toBe("sent");
+  expect(await page.evaluate(() => (window as any).sent)).toEqual({ "candidate.name": "Sam Rivera", "candidate.email": "sam@example.com", "candidate.phone": "312-555-0100", "candidate.cv": "resume.pdf", "candidate.openQuestionAnswers.0.flag": "false", "candidate.openQuestionAnswers.1.content": "", website: "" });
 });
 
 it("finds the state in a list that spells it out", async () => {
