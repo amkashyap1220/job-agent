@@ -1,15 +1,15 @@
 # Job agent
 
-A private agent that finds jobs, scores them against my resume, prepares applications, fills in the forms I approve, and reads employer email. The dashboard is at [alexanderk.dev/jobs](https://alexanderk.dev/jobs).
+A private agent that finds jobs, scores them against my resume, prepares applications, fills in the forms I approve, and reads employer email. The dashboard is at [alexanderk.dev/private/jobs](https://alexanderk.dev/private/jobs/).
 
 This repository holds code only. Resumes, applications, email summaries and keys live in Cloudflare, never here.
 
 ## How it works
 
 ```
-Cloudflare Access (login)
+alexanderk.dev/private/jobs (the website asks for the PIN)
         │
-alexanderk.dev/jobs ── Worker ── D1 (data), R2 (resumes, pictures of forms)
+      Worker ──────── D1 (data), R2 (resumes, pictures of forms)
         │                │
    every minute     Browser Run (fills in forms)
         │
@@ -21,7 +21,7 @@ alexanderk.dev/jobs ── Worker ── D1 (data), R2 (resumes, pictures of for
 
 | Folder | What's in it |
 | --- | --- |
-| `src/` | The Worker: login, API, job sources, scoring, answers, workflow, forms, email, schedule |
+| `src/` | The Worker: who gets in, API, job sources, scoring, answers, workflow, forms, email, schedule |
 | `web/` | The dashboard (Svelte) |
 | `agent/` | The prompt for the scheduled Claude task |
 | `migrations/` | The database |
@@ -34,7 +34,7 @@ alexanderk.dev/jobs ── Worker ── D1 (data), R2 (resumes, pictures of for
 npm install
 cp .dev.vars.example .dev.vars   # then fill it in
 npm run migrate:local
-npm run dev                      # http://localhost:8787/jobs/
+npm run dev                      # http://localhost:8787/private/jobs/
 npm test && npm run typecheck
 ```
 

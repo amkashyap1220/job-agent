@@ -11,7 +11,7 @@ export async function notify(env: Env): Promise<void> {
   if (!address) return;
   // Mark first: one missed message is better than the same one every minute
   await env.DB.prepare("UPDATE action_items SET notified_at = ? WHERE status = 'open' AND notified_at IS NULL").bind(now()).run();
-  try { await send(address, `Job agent: ${results.length} new ${results.length === 1 ? "item needs" : "items need"} you. https://alexanderk.dev/jobs/#/actions`); }
+  try { await send(address, `Job agent: ${results.length} new ${results.length === 1 ? "item needs" : "items need"} you. https://alexanderk.dev/private/jobs/#/actions`); }
   catch (e) { await log(env, "could not send a notification", errorText(e), { level: "warn" }); }
 }
 

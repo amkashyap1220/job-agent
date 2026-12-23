@@ -1,42 +1,44 @@
-import { exportJWK, generateKeyPair, SignJWT, createLocalJWKSet } from "jose";
 import { exports } from "cloudflare:workers";
-import { beforeAll, describe, expect, it } from "vitest";
-import { whoIsAsking } from "../../src/auth";
+import { describe, expect, it } from "vitest";
+import { isAgent, isLocal } from "../../src/auth";
 import { vaultGet, vaultPut } from "../../src/crypto";
 import { log } from "../../src/db";
 import { env } from "./help";
 
-let key: CryptoKey, otherKey: CryptoKey, keys: ReturnType<typeof createLocalJWKSet>;
-beforeAll(async () => {
-  const pair = await generateKeyPair("RS256"); key = pair.privateKey; otherKey = (await generateKeyPair("RS256")).privateKey;
-  keys = createLocalJWKSet({ keys: [{ ...(await exportJWK(pair.publicKey)), alg: "RS256" }] });
-});
-const token = (claims: Record<string, unknown>, o: { aud?: string; iss?: string; exp?: string; key?: CryptoKey } = {}) =>
-  new SignJWT(claims).setProtectedHeader({ alg: "RS256" }).setIssuer(o.iss ?? "https://team.example.com").setAudience(o.aud ?? "aud").setIssuedAt().setExpirationTime(o.exp ?? "5m").sign(o.key ?? key);
-const ask = (t?: string, host = "alexanderk.dev") => new Request(`https://${host}/jobs/`, t ? { headers: { "Cf-Access-Jwt-Assertion": t } } : {});
+const KEY = "test-key-test-key-test-key-test-key";
+const at = (path: string, init?: RequestInit) => new Request(`https://alexanderk.dev${path}`, { redirect: "manual", ...init });
+const outside = (path: string, init?: RequestInit): Promise<Response> => (exports as any).default.fetch(at(path, init));
+const website = (path: string, init?: RequestInit): Promise<Response> => (exports as any).Dashboard.fetch(at(path, init));
 
-describe("login", () => {
-  it("lets in the owner and the scheduled task, and tells them apart", async () => {
-    expect(await whoIsAsking(ask(await token({ email: "Alex@Example.com" })), env, keys)).toEqual({ kind: "owner", email: "alex@example.com" });
-    expect(await whoIsAsking(ask(await token({ common_name: "agent.access" })), env, keys)).toEqual({ kind: "agent" });
-  });
-  it.each([
-    ["no token", async () => undefined], ["another person", () => token({ email: "x@example.com" })], ["another app", () => token({ email: "alex@example.com" }, { aud: "other" })],
-    ["another team", () => token({ email: "alex@example.com" }, { iss: "https://evil.example.com" })], ["an expired token", () => token({ email: "alex@example.com" }, { exp: "-1m" })],
-    ["a forged signature", () => token({ email: "alex@example.com" }, { key: otherKey })], ["another service token", () => token({ common_name: "other.access" })], ["garbage", async () => "a.b.c"],
-  ])("refuses %s", async (_name, make) => { expect(await whoIsAsking(ask(await make()), env, keys)).toBeNull(); });
-  it("refuses everyone until it is set up", async () => {
-    const good = await token({ email: "alex@example.com" });
-    for (const missing of ["ALLOWED_EMAIL", "ACCESS_AUD", "ACCESS_TEAM_DOMAIN"]) expect(await whoIsAsking(ask(good), { ...env, [missing]: undefined }, keys)).toBeNull();
-  });
-  it("ignores the development login on the real site", async () => { expect(await whoIsAsking(ask(), { ...env, DEV_LOGIN: "alex@example.com" }, keys)).toBeNull(); });
-  it("serves nothing without a login, not even the dashboard's files", async () => {
-    for (const path of ["/jobs", "/jobs/", "/jobs/index.html", "/jobs/api/overview", "/jobs/agent/work"]) {
-      const res = await (exports as any).default.fetch(`https://alexanderk.dev${path}`);
-      expect(res.status, path).toBe(403);
-      expect(await res.text()).toBe("Not signed in");
-      expect(res.headers.get("Cache-Control")).toContain("no-store");
+describe("who gets in", () => {
+  it("never shows the dashboard or its data at a public address", async () => {
+    for (const path of ["/jobs", "/jobs/", "/jobs/api/overview", "/private/jobs/", "/private/jobs/index.html", "/private/jobs/api/overview"]) {
+      const res = await outside(path, { headers: { "X-Agent-Key": KEY } });
+      expect([res.status, res.headers.get("Location"), await res.text()], path).toEqual([302, "/private/jobs/", ""]);
     }
+  });
+  it("shows the dashboard to the website, which has checked the PIN", async () => {
+    const res = await website("/private/jobs/api/overview");
+    expect(res.status).toBe(200);
+    expect(res.headers.get("Cache-Control")).toContain("no-store");
+  });
+  it("takes changes only from the dashboard's own page", async () => {
+    const change = (headers: Record<string, string>) => website("/private/jobs/api/jobs/1/dismiss", { method: "POST", headers });
+    expect((await change({})).status).toBe(403);
+    expect((await change({ "X-Job-Agent": "1", Origin: "https://evil.example" })).status).toBe(403);
+    expect((await change({ "X-Job-Agent": "1", Origin: "https://alexanderk.dev" })).status).toBe(200);
+  });
+  it("lets the scheduled task in with its key, and only that key", async () => {
+    const work = (key?: string) => outside("/jobs/agent/work", { method: "POST", headers: key ? { "X-Agent-Key": key } : {} });
+    expect(await (await work(KEY)).json()).toEqual({ work: [] });
+    for (const wrong of [undefined, "x", KEY + "x", KEY.slice(1)]) expect((await work(wrong)).status).toBe(403);
+  });
+  it("refuses the task until a long enough key is set", async () => {
+    for (const AGENT_KEY of [undefined, "", "short"]) expect(await isAgent(at("/jobs/agent/work", { headers: { "X-Agent-Key": AGENT_KEY ?? "" } }), { ...env, AGENT_KEY })).toBe(false);
+  });
+  it("ignores the development switch on the real site", () => {
+    expect(isLocal(at("/jobs/"), { ...env, DEV_LOGIN: "yes" })).toBe(false);
+    expect(isLocal(new Request("http://localhost:8787/"), { ...env, DEV_LOGIN: "yes" })).toBe(true);
   });
 });
 

@@ -28,7 +28,7 @@
         <section class="panel"><h2>Filled in, not sent</h2><p>Check the picture below. Sending can't be undone.</p><div class="row"><button class="main" disabled={busy} onclick={() => once(() => act(() => post("/send"), "It will be sent within a few minutes", refresh))}>Send this application</button></div></section>
       {/if}
       {#if app.screenshot_key}
-        <details open={app.status === "filled"}><summary>Picture of the form</summary><a href="/jobs/api/applications/{app.id}/screenshot" target="_blank"><img src="/jobs/api/applications/{app.id}/screenshot?v={app.updated_at}" alt="The application form as the agent left it"></a></details>
+        <details open={app.status === "filled"}><summary>Picture of the form</summary><a href="/private/jobs/api/applications/{app.id}/screenshot" target="_blank"><img src="/private/jobs/api/applications/{app.id}/screenshot?v={app.updated_at}" alt="The application form as the agent left it"></a></details>
       {/if}
 
       {#if app.fields.length}

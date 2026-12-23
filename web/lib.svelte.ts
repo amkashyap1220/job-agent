@@ -3,14 +3,13 @@ export class ApiError extends Error {}
 
 export async function api<T = unknown>(path: string, method = "GET", data?: unknown): Promise<T> {
   const form = data instanceof FormData;
-  const res = await fetch(`/jobs/api${path}`, {
+  const res = await fetch(`/private/jobs/api${path}`, {
     method,
     headers: { "X-Job-Agent": "1", ...(data !== undefined && !form ? { "Content-Type": "application/json" } : {}) },
     body: data === undefined ? undefined : form ? data : JSON.stringify(data),
-    // When the login has ended, Access answers with a redirect to its login page
-    redirect: "manual",
   }).catch(() => { throw new ApiError("No connection. Check your internet and try again."); });
-  if (res.type === "opaqueredirect" || res.status === 403) { location.reload(); throw new ApiError("You were signed out."); }
+  // Locked again: loading the page asks for the PIN
+  if (res.status === 401) { location.reload(); throw new ApiError("Locked. Enter your PIN again."); }
   const out = await res.json().catch(() => ({ error: "The server sent something unreadable" }));
   if (!res.ok) throw new ApiError(out.error ?? "Something went wrong");
   return out as T;

@@ -9,7 +9,7 @@ export default defineConfig({
         plugins: [cloudflareTest(async () => ({
           main: "./src/index.ts",
           wrangler: { configPath: "./wrangler.jsonc" },
-          miniflare: { bindings: { MIGRATIONS: await readD1Migrations("migrations"), ALLOWED_EMAIL: "alex@example.com", ACCESS_TEAM_DOMAIN: "https://team.example.com", ACCESS_AUD: "aud", AGENT_CLIENT_ID: "agent.access", MASTER_KEY: btoa("0123456789abcdef0123456789abcdef"), GOOGLE_CLIENT_ID: "gid", GOOGLE_CLIENT_SECRET: "gsecret" } },
+          miniflare: { bindings: { MIGRATIONS: await readD1Migrations("migrations"), AGENT_KEY: "test-key-test-key-test-key-test-key", MASTER_KEY: btoa("0123456789abcdef0123456789abcdef"), GOOGLE_CLIENT_ID: "gid", GOOGLE_CLIENT_SECRET: "gsecret" } },
         }))],
         test: { name: "worker", include: ["test/worker/**/*.test.ts"], setupFiles: ["test/worker/setup.ts"] },
       },

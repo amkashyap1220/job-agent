@@ -1,6 +1,6 @@
 # Prompt for the scheduled Claude task
 
-Schedule: every hour. The task needs one thing from its environment: network access to `alexanderk.dev`, with the two Cloudflare Access headers added to requests to that host (docs/SETUP.md, step 5). Give it no connectors and no other hosts.
+Schedule: every hour. The task needs one thing from its environment: network access to `alexanderk.dev`, with the header `X-Agent-Key` added to requests to that host (docs/SETUP.md, step 5). Give it no connectors and no other hosts.
 
 ---
 
@@ -23,4 +23,4 @@ Rules:
 - Delete the files you downloaded or wrote when you finish. Commit nothing.
 - End with one line: how many pieces you did and how many were not accepted. Do not repeat personal details.
 
-If a request to alexanderk.dev is refused (403 or a login page), stop and say that the access token needs attention.
+If a request to alexanderk.dev is refused (403), stop and say that the agent key needs attention.

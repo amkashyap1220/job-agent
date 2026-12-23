@@ -1,39 +1,23 @@
 /**
- * Who is asking. Cloudflare Access shows the login page and signs a token;
- * this checks the token again, so a mistake in the Access setup shows nobody
- * anything. Anything missing or wrong means no.
+ * Who may ask. There are two doors:
+ *   - The dashboard: only through the website's Worker, which checks the PIN and
+ *     then calls the Dashboard entrypoint (src/index.ts). No public address reaches it.
+ *   - /jobs/agent/: public, for the scheduled Claude task, which sends a key.
  */
-import { createRemoteJWKSet, jwtVerify, type JWTVerifyGetKey } from "jose";
 import type { Env } from "./env";
 
-const keySets = new Map<string, JWTVerifyGetKey>();
+const digest = async (text: string) => new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text)));
 
-export type Who = { kind: "owner"; email: string } | { kind: "agent" };
-
-export async function whoIsAsking(request: Request, env: Env, keys?: JWTVerifyGetKey): Promise<Who | null> {
-  const allowed = env.ALLOWED_EMAIL?.trim().toLowerCase();
-  if (!allowed) return null;
-
-  const host = new URL(request.url).hostname;
-  if (env.DEV_LOGIN && (host === "localhost" || host === "127.0.0.1")) return env.DEV_LOGIN.toLowerCase() === allowed ? { kind: "owner", email: allowed } : null;
-
-  const token = request.headers.get("Cf-Access-Jwt-Assertion");
-  const issuer = env.ACCESS_TEAM_DOMAIN?.replace(/\/$/, "");
-  if (!token || !issuer || !env.ACCESS_AUD) return null;
-  try {
-    if (!keys) {
-      keys = keySets.get(issuer) ?? createRemoteJWKSet(new URL(`${issuer}/cdn-cgi/access/certs`));
-      keySets.set(issuer, keys);
-    }
-    const { payload } = await jwtVerify(token, keys, { issuer, audience: env.ACCESS_AUD, algorithms: ["RS256"] });
-    if (typeof payload.email === "string" && payload.email.toLowerCase() === allowed) return { kind: "owner", email: allowed };
-    // A service token has no email. It may only use /jobs/agent/ (src/index.ts).
-    if (env.AGENT_CLIENT_ID && !payload.email && payload.common_name === env.AGENT_CLIENT_ID) return { kind: "agent" };
-    return null;
-  } catch {
-    return null;
-  }
+/** The scheduled Claude task's key. A missing or short key in the settings means nobody gets in. */
+export async function isAgent(request: Request, env: Env): Promise<boolean> {
+  const sent = request.headers.get("X-Agent-Key"), key = env.AGENT_KEY?.trim();
+  if (!sent || !key || key.length < 32) return false;
+  const [a, b] = await Promise.all([digest(sent), digest(key)]);
+  return a.every((byte, i) => byte === b[i]);   // comparing hashes: how far it matched says nothing about the key
 }
+
+/** Local development without the website in front. Honored only on localhost. */
+export const isLocal = (request: Request, env: Env) => env.DEV_LOGIN === "yes" && ["localhost", "127.0.0.1"].includes(new URL(request.url).hostname);
 
 /** Changes must come from the dashboard itself, not from another site's page */
 export function sameOrigin(request: Request): boolean {

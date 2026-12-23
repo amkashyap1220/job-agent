@@ -2,7 +2,7 @@
 
 ## Why this architecture
 
-The website already runs on Cloudflare Workers, so the agent does too: one bill, one login, one place to look. It is a separate Worker because this data needs its own login and its own database, and because a mistake in one should not reach the other. Cloudflare sends `/jobs` to this Worker before the website sees it.
+The website already runs on Cloudflare Workers, so the agent does too: one bill, one login, one place to look. It is a separate Worker because this data needs its own database, keys and schedule. The website's private section asks for the PIN, then passes `/private/jobs/` on through a binding that no public address reaches.
 
 GitHub Actions only tests and deploys. It is not the scheduler: its timers can start late, and it would need access to personal data.
 
@@ -11,7 +11,6 @@ GitHub Actions only tests and deploys. It is not the scheduler: its timers can s
 | | Per month |
 | --- | --- |
 | Cloudflare Workers Paid, with D1, R2 and 10 hours of browser time | $5 |
-| Cloudflare Access for one person | $0 |
 | GitHub Actions within the included minutes | $0 |
 | Scheduled Claude task | Uses the Claude subscription's limits |
 | Claude API instead, at 40 scores and 15 applications a day (estimate) | About $75 with Opus 5.6, about half with Sonnet 5.6 |

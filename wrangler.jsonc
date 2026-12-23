@@ -4,15 +4,15 @@
   "main": "src/index.ts",
   "compatibility_date": "2026-12-01",
   "compatibility_flags": ["nodejs_compat"],
-  // Only reachable through alexanderk.dev/jobs, which Cloudflare Access protects.
-  // Routes run before the website's own Worker, so the website needs no change.
+  // Public address: only /jobs/agent/, which needs a key, and a redirect (src/index.ts).
+  // The dashboard is reached through the website's Worker, after the PIN.
   "workers_dev": false,
   "preview_urls": false,
   "routes": [
     { "pattern": "alexanderk.dev/jobs", "zone_name": "alexanderk.dev" },
     { "pattern": "alexanderk.dev/jobs/*", "zone_name": "alexanderk.dev" }
   ],
-  // Every request, files included, goes through the login check in src/index.ts first
+  // Every request, files included, goes through src/index.ts first
   "assets": { "directory": "./dist", "binding": "ASSETS", "run_worker_first": true, "not_found_handling": "none" },
   // The agent's heartbeat. Each task decides for itself whether it is due (src/tick.ts).
   "triggers": { "crons": ["* * * * *"] },
@@ -27,6 +27,6 @@
   "browser": { "binding": "BROWSER" },
   "observability": { "enabled": true }
   // Secrets, set once with `wrangler secret put` (docs/DEPLOY.md):
-  //   ACCESS_TEAM_DOMAIN, ACCESS_AUD, ALLOWED_EMAIL, AGENT_CLIENT_ID, MASTER_KEY, ANTHROPIC_API_KEY,
+  //   AGENT_KEY, MASTER_KEY, ANTHROPIC_API_KEY,
   //   GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET
 }

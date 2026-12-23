@@ -1,4 +1,4 @@
-/** The dashboard's API. Only the signed-in owner reaches this (src/index.ts). */
+/** The dashboard's API. Only the website reaches this, after the PIN (src/index.ts). */
 import { z } from "zod";
 import { spentThisMonth } from "./ai";
 import { fit } from "./answers";
@@ -278,7 +278,7 @@ const routes: [string, RegExp, Handler][] = [
       await c.env.DB.batch([c.env.DB.prepare("UPDATE action_items SET status = 'done', resolved_at = ? WHERE dedupe = 'gmail' AND status = 'open'").bind(now()), c.env.DB.prepare("UPDATE tasks SET next_at = 0 WHERE name = 'email'")]);
       await log(c.env, "connected Gmail", "Read only", { actor: c.actor });
     } catch (e) { result = errorText(e); }
-    return new Response(null, { status: 303, headers: { Location: `/jobs/#/settings?gmail=${encodeURIComponent(result)}` } });
+    return new Response(null, { status: 303, headers: { Location: `/private/jobs/#/settings?gmail=${encodeURIComponent(result)}` } });
   }],
   ["DELETE", /^\/gmail$/, async (c) => { await disconnect(c.env); await log(c.env, "disconnected Gmail", "", { actor: c.actor }); }],
 ];
@@ -295,7 +295,7 @@ async function refilter(env: Env, s: Settings) {
 }
 
 export async function handleApi(request: Request, env: Env, actor: string): Promise<Response> {
-  const url = new URL(request.url), path = url.pathname.slice("/jobs/api".length);
+  const url = new URL(request.url), path = url.pathname.slice("/private/jobs/api".length);
   for (const [method, pattern, handler] of routes) {
     const m = path.match(pattern);
     if (!m || method !== request.method) continue;

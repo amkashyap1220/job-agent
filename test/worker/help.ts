@@ -28,7 +28,7 @@ export async function job(over: Record<string, unknown> = {}): Promise<number> {
   return (await env.DB.prepare(`INSERT INTO jobs (${keys.join(",")}) VALUES (${keys.map(() => "?").join(",")}) RETURNING id`).bind(...Object.values(j)).first<{ id: number }>())!.id;
 }
 export const call = async (path: string, method = "GET", body?: unknown) => {
-  const res = await handleApi(new Request(`https://alexanderk.dev/jobs/api${path}`, { method, ...(body === undefined ? {} : { body: body instanceof FormData ? body : JSON.stringify(body) }) }), env, "alex@example.com");
+  const res = await handleApi(new Request(`https://alexanderk.dev/private/jobs/api${path}`, { method, ...(body === undefined ? {} : { body: body instanceof FormData ? body : JSON.stringify(body) }) }), env, "Alex");
   return { status: res.status, body: await res.json<any>() };
 };
 /** Plays the scheduled Claude task: takes the next piece of work and answers it */

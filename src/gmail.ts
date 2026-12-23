@@ -4,7 +4,7 @@ import type { Env } from "./env";
 import { getJson, htmlToText, MINUTE, now } from "./util";
 
 const SCOPE = "https://www.googleapis.com/auth/gmail.readonly";
-const callback = (origin: string) => `${origin}/jobs/api/gmail/callback`;
+const callback = (origin: string) => `${origin}/private/jobs/api/gmail/callback`;
 
 export async function connectUrl(env: Env, origin: string): Promise<string> {
   if (!env.GOOGLE_CLIENT_ID) throw new Error("GOOGLE_CLIENT_ID is not set");

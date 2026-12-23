@@ -20,13 +20,13 @@
 <svelte:head><title>{pages[key][0]} · Job agent</title></svelte:head>
 <div class="shell">
   <nav aria-label="Pages">
-    <a class="home" href="/">alexanderk.dev</a>
+    <a class="home" href="/private/">Private projects</a>
     <ul>
       {#each Object.entries(pages) as [k, [name]]}
         <li><a href="#/{k}" aria-current={k === key ? "page" : undefined}>{name}{#if k === "actions" && open.actions}<span class="count">{open.actions}</span>{/if}</a></li>
       {/each}
     </ul>
-    <a class="out" href="/cdn-cgi/access/logout">Sign out</a>
+    <form class="out" method="post" action="/lock"><button>Lock</button></form>
   </nav>
   <main>
     {#if key === "applications" && route.now.id}
@@ -46,7 +46,7 @@
   nav li a:hover, nav li a[aria-current] { color: var(--ink); }
   nav li a[aria-current] { font-weight: 600; }
   .count { color: var(--you); font-weight: 600; font-variant-numeric: tabular-nums; }
-  .out { margin-top: auto; color: var(--muted); font-size: 13px; }
+  .out { margin-top: auto; }
   main { padding: 28px 28px 80px; min-width: 0; }
   .toast { position: fixed; left: 50%; bottom: 24px; transform: translateX(-50%); max-width: min(92vw, 560px); padding: 10px 16px; background: var(--ink); color: var(--night); border-radius: 2px; white-space: pre-wrap; }
   .toast.bad { background: #5c1f19; color: var(--ink); }

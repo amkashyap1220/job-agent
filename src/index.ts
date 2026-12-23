@@ -1,9 +1,11 @@
 /**
- * Entry point: https://alexanderk.dev/jobs
- * Nothing is served, not even the dashboard's own files, before the login check.
+ * Two entry points (src/auth.ts says who may use which):
+ *   Dashboard   alexanderk.dev/private/jobs/, called by the website's Worker after the PIN check
+ *   default     alexanderk.dev/jobs/, public: the scheduled Claude task's door, and a redirect
  */
+import { WorkerEntrypoint } from "cloudflare:workers";
 import { handleApi } from "./api";
-import { sameOrigin, whoIsAsking } from "./auth";
+import { isAgent, isLocal, sameOrigin } from "./auth";
 import { log } from "./db";
 import type { Env } from "./env";
 import { claim, describeWork, finish } from "./thinking";
@@ -46,30 +48,35 @@ async function handleAgent(request: Request, env: Env, path: string): Promise<Re
   return Response.json({ error: "Not found" }, { status: 404 });
 }
 
+/** Runs a handler with the security headers on, and never shows an error's details */
+async function safely(request: Request, work: () => Promise<Response>): Promise<Response> {
+  try { return guarded(await work()); } catch (e) {
+    console.error(new URL(request.url).pathname, errorText(e));
+    return guarded(Response.json({ error: "Something went wrong" }, { status: 500 }));
+  }
+}
+
+async function dashboard(request: Request, env: Env): Promise<Response> {
+  const path = new URL(request.url).pathname;
+  if (path === "/private/jobs") return new Response(null, { status: 308, headers: { Location: "/private/jobs/" } });
+  if (path.startsWith("/private/jobs/api/")) {
+    if (request.method !== "GET" && !sameOrigin(request)) return new Response("Not allowed", { status: 403 });
+    return handleApi(request, env, "Alex");
+  }
+  return env.ASSETS.fetch(request);
+}
+
+export class Dashboard extends WorkerEntrypoint<Env> {
+  override fetch(request: Request) { return safely(request, () => dashboard(request, this.env)); }
+}
+
 export default {
-  async fetch(request, env) {
-    const url = new URL(request.url);
-    try {
-      const who = await whoIsAsking(request, env);
-      if (!who) return guarded(new Response("Not signed in", { status: 403 }));
-
-      if (url.pathname.startsWith("/jobs/agent/")) {
-        if (who.kind !== "agent" && !(request.method === "GET" || sameOrigin(request))) return guarded(new Response("Not allowed", { status: 403 }));
-        return guarded(await handleAgent(request, env, url.pathname.slice("/jobs/agent".length)));
-      }
-      if (who.kind !== "owner") return guarded(new Response("Not allowed", { status: 403 }));
-
-      if (url.pathname === "/jobs") return guarded(new Response(null, { status: 308, headers: { Location: "/jobs/" } }));
-      if (url.pathname.startsWith("/jobs/api/")) {
-        if (request.method !== "GET" && !sameOrigin(request)) return guarded(new Response("Not allowed", { status: 403 }));
-        return guarded(await handleApi(request, env, who.email));
-      }
-      return guarded(await env.ASSETS.fetch(request));
-    } catch (e) {
-      console.error(url.pathname, errorText(e));
-      return guarded(Response.json({ error: "Something went wrong" }, { status: 500 }));
-    }
-  },
+  fetch: (request, env) => safely(request, async () => {
+    const path = new URL(request.url).pathname;
+    if (path.startsWith("/jobs/agent/")) return (await isAgent(request, env)) ? handleAgent(request, env, path.slice("/jobs/agent".length)) : new Response("Not allowed", { status: 403 });
+    if (isLocal(request, env)) return dashboard(request, env);
+    return new Response(null, { status: 302, headers: { Location: "/private/jobs/" } });
+  }),
   async scheduled(_event, env) {
     await tick(env);
   },

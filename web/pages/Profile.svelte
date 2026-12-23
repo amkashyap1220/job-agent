@@ -20,7 +20,7 @@
 <Load {load}>
   {#snippet children(d: D, refresh)}
     <section><h2>Resumes</h2>
-      {#if d.resumes.length}<ul class="list">{#each d.resumes as r (r.id)}<li class="row between"><span><a href="/jobs/api/resumes/{r.id}">{r.label}</a> <span class="muted small">{date(r.created_at)}{r.is_default ? ", used for new applications" : ""}</span></span>
+      {#if d.resumes.length}<ul class="list">{#each d.resumes as r (r.id)}<li class="row between"><span><a href="/private/jobs/api/resumes/{r.id}">{r.label}</a> <span class="muted small">{date(r.created_at)}{r.is_default ? ", used for new applications" : ""}</span></span>
         <span class="row">{#if !r.is_default}<button onclick={() => act(() => api(`/resumes/${r.id}/default`, "POST"), "", refresh)}>Use this one</button>{/if}<button onclick={() => act(() => api(`/resumes/${r.id}/read`, "POST"), "Claude will read it again", refresh)}>Read again</button><button onclick={() => confirm(`Delete “${r.label}”? The file is removed for good.`) && act(() => api(`/resumes/${r.id}`, "DELETE"), "Deleted", refresh)}>Delete</button></span></li>{/each}</ul>{/if}
       <form class="grid2 end" onsubmit={(e) => upload(e, refresh)}><label><span>Add a resume (PDF)</span><input type="file" accept="application/pdf" required bind:files={file}></label><label><span>Name for this version</span><input bind:value={label} placeholder="For example, Backend 2027"></label><div><button class="main" disabled={busy || !file?.length}>Upload</button></div></form>
       {#if d.reading}<p>Claude has not read your resume yet. Your profile appears here afterwards.</p>{/if}
