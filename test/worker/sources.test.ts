@@ -102,7 +102,7 @@ describe("discovery", () => {
     await ready();
     await env.DB.prepare("INSERT INTO sources (kind, token, company, created_at) VALUES ('lever', 'broken', 'Broken', 1), ('greenhouse', 'beta', 'Beta', 1)").run();
     web({ ...board([{ id: 1, title: "Developer" }]), "api.lever.co": new Response("", { status: 500 }) });
-    expect(await discover(env)).toBe("Read 1 of 2 career sites, found 1 new jobs");
+    expect(await discover(env)).toBe("Read 1 of 2 sites, found 1 new jobs");
   });
   it("keeps to the daily scoring limit", async () => {
     await ready({ maxScoredPerDay: 2 });

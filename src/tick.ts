@@ -2,6 +2,8 @@
 import { BOARD_SEARCH_EVERY, discover, queueBoardSearch, queueScoring } from "./discovery";
 import { vaultHas } from "./crypto";
 import { addAction, getSettings, log } from "./db";
+import { syncCalendar, CalendarError } from "./calendar";
+import { cleanUp } from "./cleanup";
 import { readMail } from "./email";
 import type { Env } from "./env";
 import { GmailError } from "./gmail";
@@ -10,8 +12,8 @@ import type { Settings } from "./schema";
 import { thinkWithApi } from "./thinking";
 import { errorText, HOUR, MINUTE, now } from "./util";
 
-export type Task = "discovery" | "boards" | "email" | "apply" | "api";
-export const TASKS: Task[] = ["email", "apply", "discovery", "boards", "api"];
+export type Task = "discovery" | "boards" | "email" | "calendar" | "cleanup" | "api";
+export const TASKS: Task[] = ["email", "calendar", "cleanup", "discovery", "boards", "api"];
 const LEASE = 16 * MINUTE;   // longer than a cron run can last
 
 /** Runs a task if it is due and nobody else is running it */
@@ -31,6 +33,10 @@ export async function runTask(env: Env, task: Task, every: number, work: () => P
     await env.DB.prepare("UPDATE runs SET status = 'error', error = ?, finished_at = ? WHERE id = ?").bind(errorText(e), now(), run!.id).run();
     await log(env, `${task} failed`, errorText(e), { level: "error" });
     if (e instanceof GmailError) await addAction(env, { kind: "system", title: "Gmail needs attention", detail: errorText(e), dedupe: "gmail" });
+    if (e instanceof CalendarError) {
+      await env.DB.prepare("UPDATE calendar_sync SET last_error = ?").bind(errorText(e)).run();
+      await addAction(env, { kind: "system", title: "Your calendar needs attention", detail: errorText(e), payload: e.url ? { url: e.url } : {}, dedupe: "calendar-error" });
+    }
   } finally {
     await env.DB.prepare("UPDATE tasks SET next_at = ?, lease_until = 0 WHERE name = ?").bind(t + wait, task).run();
   }
@@ -38,18 +44,20 @@ export async function runTask(env: Env, task: Task, every: number, work: () => P
 }
 
 /** How often each task runs */
-export const interval = (task: Task, s: Settings) => ({ discovery: s.searchEveryHours * HOUR, boards: BOARD_SEARCH_EVERY, email: s.emailEveryMinutes * MINUTE, apply: 0, api: 0 })[task];
+export const interval = (task: Task, s: Settings) => ({ discovery: s.searchEveryHours * HOUR, boards: BOARD_SEARCH_EVERY, email: s.emailEveryMinutes * MINUTE, calendar: 10 * MINUTE, cleanup: 6 * HOUR, api: 0 })[task];
 
 export async function tick(env: Env) {
   const s = await getSettings(env);
   await env.DB.prepare("UPDATE runs SET status = 'error', error = 'Interrupted', finished_at = ?1 WHERE status = 'running' AND started_at < ?2").bind(now(), now() - LEASE).run();
   // A resume upload is read even while the agent is paused
   if (s.thinking === "api") await runTask(env, "api", 0, async () => { const n = await thinkWithApi(env); return n ? `Claude finished ${n} pieces of work` : null; });
-  // Reading email has its own switch, and works while the agent is paused
+  // Reading email has its own switch, and works while the job search is off
   if (s.emailEnabled && await vaultHas(env, "gmail")) {
     const sync = await env.DB.prepare("SELECT behind FROM mail_sync").first<{ behind: number }>();
     await runTask(env, "email", !sync || sync.behind ? 0 : interval("email", s), () => readMail(env));
   }
+  if (s.calendarEnabled && await vaultHas(env, "gmail")) await runTask(env, "calendar", interval("calendar", s), () => syncCalendar(env));
+  await runTask(env, "cleanup", interval("cleanup", s), () => cleanUp(env));
   if (s.agentEnabled) {
     await runTask(env, "discovery", interval("discovery", s), async () => { const found = await discover(env); return `${found}. Sent ${await queueScoring(env)} to Claude for scoring.`; });
     await runTask(env, "boards", interval("boards", s), () => queueBoardSearch(env));

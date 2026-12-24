@@ -3,13 +3,13 @@
   import { act, ago, api, time } from "../lib.svelte";
   interface L { id: number; at: number; actor: string; event: string; detail: string; level: string; application_id: number | null }
   interface A { log: L[]; runs: { id: number; task: string; status: string; summary: string | null; error: string | null; started_at: number }[]; thinking: { kind: string; status: string; n: number; oldest: number }[] }
-  const TASK: Record<string, string> = { discovery: "Job search", boards: "Career site search", email: "Email check", apply: "Applications", api: "Claude API" };
-  const WORK: Record<string, string> = { score: "jobs to score", answer: "applications to answer", email: "emails to read", import: "batches of older emails to read", profile: "resume to read", boards: "search for career sites" };
+  const TASK: Record<string, string> = { discovery: "Job search", boards: "Career site search", email: "Email check", calendar: "Calendar", cleanup: "Clearing old jobs", api: "Claude API" };
+  const WORK: Record<string, string> = { score: "jobs to score", email: "emails to read", import: "batches of older emails to read", sent: "batches of sent emails to read", details: "batches of emails to collect details from", profile: "resume to read", boards: "web searches" };
   let more = $state.raw<L[]>([]), onlyErrors = $state(false);
 </script>
 <Load load={() => { more = []; return api<A>("/activity"); }}>
   {#snippet children(d: A, refresh)}
-    <div class="row">{#each ["discovery", "boards", "email"] as t}<button onclick={() => act(() => api(`/run/${t}`, "POST"), "It starts within a minute", refresh)}>{{ discovery: "Search for jobs now", boards: "Find career sites now", email: "Check email now" }[t]}</button>{/each}</div>
+    <div class="row">{#each ["email", "calendar", "discovery", "boards"] as t}<button onclick={() => act(() => api(`/run/${t}`, "POST"), "It starts within a minute", refresh)}>{{ discovery: "Search for jobs now", boards: "Find career sites now", email: "Check email now", calendar: "Update the calendar now" }[t]}</button>{/each}</div>
     <section><h2>Waiting for Claude</h2>
       {#if !d.thinking.length}<p class="muted">Nothing is waiting.</p>{/if}
       <ul>{#each d.thinking as t}<li>{t.n} {WORK[t.kind] ?? t.kind} <span class="muted">({t.status === "claimed" ? "being worked on" : t.status}, oldest from {ago(t.oldest)})</span></li>{/each}</ul>

@@ -59,7 +59,7 @@ async function searchUrls(env: Env, settings: Settings, query: string, domains?:
     max_tokens: 4000,
     output_config: { effort: "low" },
     tools: [{ type: "web_search_20260318", name: "web_search", max_uses: 4, ...(domains ? { allowed_domains: domains } : { blocked_domains: ["linkedin.com", "indeed.com", "glassdoor.com", "ziprecruiter.com"] }), allowed_callers: ["direct"] }],
-    messages: [{ role: "user", content: `Search the web for current job posts: ${query}. Then reply with only the word done.` }],
+    messages: [{ role: "user", content: `Search the web for ${query}. Then reply with only the word done.` }],
   });
   await record(env, "boards", settings.apiModel, res.usage, (res.usage.server_tool_use?.web_search_requests ?? 0) * 0.01);
   return res.content.flatMap((b) => (b.type === "web_search_tool_result" && Array.isArray(b.content) ? b.content.map((r) => r.url) : []));

@@ -66,11 +66,13 @@ Do not give a score: it is calculated from your list.`,
   schema: Score,
   async apply(env, ref, answer) {
     const job = await getJob(env, Number(ref));
-    if (!job || job.status !== "scoring") return;
+    if (!job || !["scoring", "applying"].includes(job.status)) return;
     const [settings, profile] = await Promise.all([getSettings(env), getProfile(env)]);
     if (!profile) return;
     const { score, requirements } = scoreOf(answer.requirements, profileText(profile.value));
     const assessment: Assessment = { ...answer, requirements };
+    // For a job Alex applied to, only the list of requirements is wanted
+    if (job.status === "applying") { if (job.description) await env.DB.prepare("UPDATE jobs SET score = ?, assessment = ?, scored_at = ? WHERE id = ?").bind(score, JSON.stringify(assessment), now(), job.id).run(); return; }
     const conflict = answer.preferenceConflicts[0];
     const good = score >= settings.minScore && !conflict;
     await env.DB.prepare("UPDATE jobs SET status = ?, reason = ?, score = ?, assessment = ?, scored_at = ? WHERE id = ? AND status = 'scoring'")

@@ -34,6 +34,10 @@ const day = new Intl.DateTimeFormat("en-US", { month: "short", day: "numeric" })
 const dayTime = new Intl.DateTimeFormat("en-US", { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
 export const date = (t: number | null) => (t ? day.format(t) : "–");
 export const time = (t: number | null) => (t ? dayTime.format(t) : "–");
+const long = new Intl.DateTimeFormat("en-US", { weekday: "long", month: "long", day: "numeric", hour: "numeric", minute: "2-digit" });
+export const longTime = (t: number) => long.format(t);
+export const gmail = (thread: string) => `https://mail.google.com/mail/u/0/#all/${thread}`;
+export const person = (address: string) => address.replace(/<[^>]*>/g, "").replace(/"/g, "").trim() || address;
 export function ago(t: number | null) {
   if (!t) return "never";
   const m = Math.round((Date.now() - t) / 60000);
@@ -45,13 +49,14 @@ export function until(t: number) {
 }
 
 export const STATUS: Record<string, { name: string; tone: "plain" | "busy" | "you" | "good" | "bad" }> = {
-  queued: { name: "Queued", tone: "busy" }, preparing: { name: "Preparing", tone: "busy" }, thinking: { name: "With Claude", tone: "busy" },
-  sign_in: { name: "Needs sign-in", tone: "you" }, needs_input: { name: "Needs answers", tone: "you" }, awaiting_approval: { name: "Needs approval", tone: "you" }, approved: { name: "Approved", tone: "busy" },
-  submitting: { name: "Filling in", tone: "busy" }, filled: { name: "Filled in, not sent", tone: "you" }, manual: { name: "Apply yourself", tone: "you" }, unverified: { name: "Sent? Check", tone: "you" },
-  submitted: { name: "Applied", tone: "plain" }, assessment: { name: "Assessment", tone: "good" }, interview: { name: "Interview", tone: "good" }, offer: { name: "Offer", tone: "good" },
-  rejected: { name: "Rejected", tone: "bad" }, withdrawn: { name: "Withdrawn", tone: "plain" }, failed: { name: "Failed", tone: "bad" },
+  unverified: { name: "Sent? Check", tone: "you" }, submitted: { name: "Applied", tone: "plain" }, assessment: { name: "Assessment", tone: "good" }, interview: { name: "Interview", tone: "good" }, offer: { name: "Offer", tone: "good" },
+  rejected: { name: "Rejected", tone: "bad" }, stale: { name: "No answer", tone: "plain" }, withdrawn: { name: "Withdrawn", tone: "plain" },
 };
 export const pay = (lo: number | null, hi: number | null) => (lo || hi ? [lo, hi].filter(Boolean).map((n) => `$${Math.round(n! / 1000)}k`).join(" to ") : "");
-export const KIND: Record<string, string> = { greenhouse: "Greenhouse", lever: "Lever", ashby: "Ashby", smartrecruiters: "SmartRecruiters", recruitee: "Recruitee", workday: "Workday", manual: "Added by you", alert: "Job alert", email: "Found in your email" };
+export const KIND: Record<string, string> = { greenhouse: "Greenhouse", lever: "Lever", ashby: "Ashby", smartrecruiters: "SmartRecruiters", recruitee: "Recruitee", workday: "Workday", dice: "Dice", remotive: "Remotive", manual: "Added by you", alert: "Job alert", email: "Found in your email" };
 /** Only ever link to web pages: these addresses come from job sites and email */
 export const safe = (url: string) => (/^https?:\/\//i.test(url) ? url : undefined);
+
+export interface Mail { id: string; thread_id: string; direction: "in" | "out"; sender: string; recipient: string; subject: string; received_at: number; kind: string; summary: string | null; suggested_reply: string | null; application_id: number | null; company?: string | null; title?: string | null; body?: string | null; unanswered?: number }
+export interface Event { id: number; what: string; title: string; application_id: number | null; thread_id: string; fixed: number; starts_at: number | null; ends_at: number | null; due_at: number | null; minutes: number; link: string; evidence: string; status: string; calendar_id: string | null; calendar_own: number; job_title: string | null }
+export const MAIL_KIND: Record<string, string> = { confirmation: "Confirmation", recruiter: "Recruiter", interview: "Interview", assessment: "Assessment", rejection: "Rejection", offer: "Offer", application: "Application", reply: "Reply", follow_up: "Follow-up", withdrawal: "Withdrawal" };

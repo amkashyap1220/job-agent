@@ -11,7 +11,6 @@ This repository is public. Never commit the account ID, tokens, the PIN, or anyt
 | Worker | `job-agent` | | `wrangler deploy` |
 | D1 database | `job-agent` | `DB` | `scripts/configure.mjs` |
 | R2 bucket, no public access | `job-agent-files` | `FILES` | `scripts/configure.mjs` |
-| Browser Run | | `BROWSER` | `wrangler deploy` |
 | Static files | `dist/` | `ASSETS` | `wrangler deploy` |
 | Routes on zone `alexanderk.dev` | `alexanderk.dev/jobs`, `alexanderk.dev/jobs/*` | | `wrangler deploy` |
 | Cron | `* * * * *` | | `wrangler deploy` |
@@ -50,11 +49,11 @@ To deploy from a computer instead, run `npm ci && npm run deploy` with the same 
 - Locked, `https://alexanderk.dev/private/jobs/` asks for the PIN, and `/private/jobs/api/overview` answers 401.
 - `https://alexanderk.dev/jobs/` redirects to `/private/jobs/`.
 - `https://alexanderk.dev/` still shows the website.
-- With the PIN, the dashboard opens and Settings shows the agent off and in test mode.
+- With the PIN, the dashboard opens.
 - Calling `/jobs/agent/work` without the key is refused.
 - The database has the tables from `migrations/0001_init.sql`, and the Worker's cron events show a successful run each minute. While the agent is off, a run does nothing visible in the database.
 
-Leave the agent off and in test mode. Turning on real submissions is the owner's choice, made in the dashboard.
+The job search starts off. The owner turns it on in the dashboard.
 
 ## Undo
 

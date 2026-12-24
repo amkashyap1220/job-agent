@@ -3,20 +3,29 @@
  * and Recruitee publish job feeds for this purpose. Workday has no public
  * feed: the agent reads the data behind the employer's own job page, and only
  * if that site's robots.txt allows it.
- * LinkedIn is deliberately not here: its terms forbid bots.
+ * Dice offers its search to AI agents, and Remotive has a public feed.
+ * LinkedIn, Indeed, ZipRecruiter and Glassdoor are deliberately not here:
+ * their terms forbid bots. Their jobs come in through job alert emails.
  */
 import type { Settings } from "../schema";
-import { DAY, decodeEntities, getJson, htmlToText, now } from "../util";
+import { DAY, decodeEntities, getJson, HOUR, htmlToText, now } from "../util";
+import { diceJobs } from "./dice";
 
-export type SourceKind = "greenhouse" | "lever" | "ashby" | "smartrecruiters" | "recruitee" | "workday";
+export type SourceKind = "greenhouse" | "lever" | "ashby" | "smartrecruiters" | "recruitee" | "workday" | "dice" | "remotive";
+/** Sites with jobs of many employers. Each search shows only part of the list, so a missing job is not a closed one. */
+export const SITEWIDE: SourceKind[] = ["dice", "remotive"];
 export interface FoundJob {
   externalId: string; title: string; location: string; url: string;
   remote: boolean | null; salaryMin: number | null; salaryMax: number | null;
   /** null: fetch it later with describe() */
   description: string | null;
   company?: string;
+  /** The description is only a summary, too short to judge by */
+  lead?: boolean;
 }
 interface Source {
+  /** Read at most this often */
+  every?: number;
   list(token: string, settings: Settings): Promise<FoundJob[]>;
   describe?(token: string, externalId: string): Promise<string>;
   /** One job by its ID, for sites whose list is too long to read whole */
@@ -41,6 +50,10 @@ interface AshbyJob { id: string; title: string; jobUrl: string; location?: strin
 interface SrJob { id: string; name: string; location?: { city?: string; region?: string; country?: string; remote?: boolean } }
 interface RecruiteeJob { id: number; title: string; careers_url: string; location?: string; remote?: boolean; description?: string; requirements?: string }
 interface WdJob { title: string; externalPath: string; locationsText?: string }
+
+interface RemotiveJob { id: number; url: string; title: string; company_name: string; candidate_required_location?: string; description?: string }
+/** Remotive lists where a remote worker may live */
+const OPEN_TO_US = /world|anywhere|global|\busa?\b|u\.s\.|united states|america/i;
 
 /** Workday tokens look like "tenant.wd5/Site" */
 function workday(token: string) {
@@ -129,6 +142,15 @@ export const SOURCES: Record<SourceKind, Source> = {
       // Workday's own address for the job, so the same job found another way has the same ID
       const id = (i.externalUrl && parseBoardUrl(i.externalUrl)?.jobId) || jobId;
       return { ...base, externalId: `${token}/${id}`, title: i.title.trim(), location: i.location ?? "", url: `${w.origin}/${w.site}/${id}`, remote: remoteIn(i.location ?? ""), description: htmlToText(i.jobDescription) };
+    },
+  },
+  dice: { list: (_token, settings) => diceJobs(settings) },
+  remotive: {
+    every: 6 * HOUR,   // Remotive asks for at most four calls a day
+    async list() {
+      const { jobs } = await getJson<{ jobs: RemotiveJob[] }>("https://remotive.com/api/remote-jobs");
+      return jobs.filter((j) => !j.candidate_required_location || OPEN_TO_US.test(j.candidate_required_location))
+        .map((j) => ({ ...base, externalId: String(j.id), title: j.title.trim(), company: j.company_name.trim(), location: `Remote, ${j.candidate_required_location || "anywhere"}`, url: j.url, remote: true, description: htmlToText(j.description ?? "") || null }));
     },
   },
 };

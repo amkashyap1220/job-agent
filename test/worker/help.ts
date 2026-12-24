@@ -18,6 +18,8 @@ export const profile = (): Profile => ({
 export async function ready(settings: Partial<Settings> = {}) {
   await saveSettings(env, Settings.parse({ agentEnabled: true, titles: ["developer"], locations: ["Chicago"], ...settings }));
   await saveProfile(env, profile(), true);
+  // Tests that search these sites add them back
+  await env.DB.prepare("DELETE FROM sources").run();
   await env.FILES.put("r.pdf", "%PDF-1.4 test");
   await env.DB.prepare("INSERT INTO resumes (label, file_name, r2_key, size, is_default, created_at) VALUES ('Main', 'resume.pdf', 'r.pdf', 9, 1, 1)").run();
 }

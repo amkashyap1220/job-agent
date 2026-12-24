@@ -1,11 +1,10 @@
 /** The dashboard's API. Only the website reaches this, after the PIN (src/index.ts). */
 import { z } from "zod";
 import { spentThisMonth } from "./ai";
-import { fit } from "./answers";
 import { vaultDelete, vaultHas, vaultPut } from "./crypto";
-import { addApplied, mergeApplied } from "./applied";
-import { closeActions, getApp, getJob, getProfile, getSettings, log, moveApp, parseAnswers, parseFields, saveProfile, saveSettings, updateApp, type AppRow, type ResumeRow } from "./db";
-import { addJob, addSource, UserError } from "./discovery";
+import { addApplied, mergeApplied, recordApplied } from "./applied";
+import { closeActions, getApp, getJob, getProfile, getSettings, log, moveApp, saveProfile, saveSettings, updateApp, type AppRow, type ResumeRow } from "./db";
+import { addJob, addSource, describeApplied, UserError } from "./discovery";
 import type { Env } from "./env";
 import { connectUrl, disconnect, finishConnect } from "./gmail";
 import { send } from "./notify";
@@ -13,11 +12,12 @@ import { completeProfile, Profile, Settings, WAITING } from "./schema";
 import { think } from "./queue";
 import { findBoard } from "./career";
 import { parseBoardUrl, SOURCES } from "./sources";
-import { accountById, readPassword, setPassword, windows } from "./accounts";
 import { retryThinking } from "./thinking";
 import { interval, TASKS, type Task } from "./tick";
-import { errorText, now, startOfDay } from "./util";
-import { queueApplication, remember } from "./workflow";
+import { DAY, errorText, now } from "./util";
+import { replan } from "./calendar";
+import { bringBack } from "./cleanup";
+import { UNANSWERED } from "./email";
 
 interface Ctx { env: Env; request: Request; url: URL; actor: string; id: number; params: string[] }
 type Handler = (c: Ctx) => Promise<unknown>;
@@ -29,46 +29,47 @@ const body = async <S extends z.ZodType>(c: Ctx, schema: S): Promise<z.infer<S>>
 };
 const all = async (env: Env, sql: string, ...args: unknown[]) => (await env.DB.prepare(sql).bind(...args).all()).results;
 const count = async (env: Env, sql: string, ...args: unknown[]) => (await env.DB.prepare(sql).bind(...args).first<{ n: number }>())!.n;
-const Value = z.union([z.string().trim().min(1).max(10_000), z.array(z.string()).min(1)]);
-const APPLICATIONS = `SELECT a.id, a.status, a.created_at, a.updated_at, a.submitted_at, a.error, a.last_step, a.by_hand, j.id AS job_id, j.company, j.title, j.location, j.score, j.url, j.kind, r.label AS resume
-  FROM applications a JOIN jobs j ON j.id = a.job_id LEFT JOIN resumes r ON r.id = a.resume_id`;
+const APPLICATIONS = `SELECT a.id, a.status, a.created_at, a.updated_at, a.submitted_at, a.cleared_at, j.company, j.title, j.location,
+  (SELECT MAX(received_at) FROM emails e WHERE e.application_id = a.id) AS last_email FROM applications a JOIN jobs j ON j.id = a.job_id`;
+
+const EMAIL = "e.id, e.thread_id, e.direction, e.sender, e.recipient, e.subject, e.received_at, e.kind, e.summary, e.suggested_reply, e.application_id, j.company, j.title";
+const EVENTS = `SELECT v.id, v.what, v.title, v.application_id, v.thread_id, v.fixed, v.starts_at, v.ends_at, v.due_at, v.minutes, v.link, v.evidence, v.status, v.calendar_id, v.calendar_own, j.title AS job_title
+  FROM events v LEFT JOIN applications a ON a.id = v.application_id LEFT JOIN jobs j ON j.id = a.job_id`;
+/** Jobs on the list that wait for Alex's yes or no. Leads have no description, so they have no score. */
+const TO_DECIDE = "'recommended', 'needs_description'";
+const hasCalendar = async (env: Env) => Boolean(await env.DB.prepare("SELECT 1 FROM calendar_sync WHERE granted = 1").first());
+const soon = (env: Env, task: Task) => env.DB.prepare("UPDATE tasks SET next_at = 0 WHERE name = ?").bind(task).run();
 
 const needApp = async (c: Ctx): Promise<AppRow> => (await getApp(c.env, c.id)) ?? bad("That application no longer exists");
-
-/** Back to the start of preparation, once no question is left open */
-async function continueIfAnswered(c: Ctx, id: number) {
-  if (await c.env.DB.prepare("SELECT 1 FROM action_items WHERE application_id = ? AND kind = 'question' AND status = 'open'").bind(id).first()) return;
-  await moveApp(c.env, id, "needs_input", "queued", "All questions answered", { attempts: 0, next_attempt_at: 0 }, c.actor);
-}
 
 async function queueResume(env: Env, r: { id: number; r2_key: string }) {
   await env.DB.prepare("UPDATE thinking SET status = 'failed', input = '' WHERE kind = 'profile' AND status IN ('waiting', 'claimed')").run();
   await think(env, "profile", r.id, { r2Key: r.r2_key });
 }
 
-const needAccount = async (c: Ctx) => await accountById(c.env, c.id) ?? bad("That account does not exist");
-
 const routes: [string, RegExp, Handler][] = [
   ["GET", /^\/overview$/, async ({ env }) => {
-    const s = await getSettings(env), day = startOfDay(s.timezone);
-    const [byStatus, today, open, recent, tasks, waiting, checkin, running, resume, profile, sources, spent] = await Promise.all([
+    const s = await getSettings(env), week = now() - 7 * DAY;
+    const [byStatus, lastWeek, open, recommended, unanswered, events, recent, tasks, waiting, checkin, running, resume, profile, spent, calendar] = await Promise.all([
       all(env, "SELECT status, COUNT(*) AS n FROM applications GROUP BY status"),
-      count(env, "SELECT COUNT(*) AS n FROM applications WHERE submitted_at >= ?", day),
+      count(env, "SELECT COUNT(*) AS n FROM applications WHERE submitted_at >= ?", week),
       count(env, "SELECT COUNT(*) AS n FROM action_items WHERE status = 'open'"),
-      all(env, "SELECT at, actor, event, detail, level, application_id FROM activity ORDER BY id DESC LIMIT 12"),
+      count(env, `SELECT COUNT(*) AS n FROM jobs WHERE status IN (${TO_DECIDE})`),
+      all(env, `SELECT ${EMAIL} ${UNANSWERED} ORDER BY e.received_at DESC LIMIT 20`),
+      all(env, `${EVENTS} WHERE v.status = 'open' ORDER BY COALESCE(v.starts_at, v.due_at) LIMIT 5`),
+      all(env, "SELECT at, actor, event, detail, level, application_id FROM activity WHERE event != 'the scheduled Claude task checked in' ORDER BY id DESC LIMIT 8"),
       all(env, "SELECT name, next_at FROM tasks") as Promise<{ name: string; next_at: number }[]>,
       count(env, "SELECT COUNT(*) AS n FROM thinking WHERE status IN ('waiting', 'claimed')"),
       env.DB.prepare("SELECT MAX(at) AS at FROM activity WHERE event = 'the scheduled Claude task checked in'").first<{ at: number | null }>(),
       all(env, "SELECT task, started_at FROM runs WHERE status = 'running'"),
-      count(env, "SELECT COUNT(*) AS n FROM resumes WHERE deleted_at IS NULL"), getProfile(env),
-      count(env, "SELECT COUNT(*) AS n FROM sources WHERE enabled = 1"), spentThisMonth(env),
+      count(env, "SELECT COUNT(*) AS n FROM resumes WHERE deleted_at IS NULL"), getProfile(env), spentThisMonth(env), hasCalendar(env),
     ]);
     const n = Object.fromEntries(byStatus.map((r) => [r.status as string, r.n as number]));
     return {
-      enabled: s.agentEnabled, submitMode: s.submitMode, thinking: s.thinking, running,
-      counts: { today, total: byStatus.reduce((t, r) => t + (r.n as number), 0), sent: await count(env, "SELECT COUNT(*) AS n FROM applications WHERE submitted_at IS NOT NULL"), waiting: WAITING.reduce((t, k) => t + (n[k] ?? 0), 0), interviews: n.interview ?? 0, rejections: n.rejected ?? 0, offers: n.offer ?? 0, actions: open },
-      recent, next: Object.fromEntries(tasks.map((t) => [t.name, t.next_at])), thinkingWaiting: waiting, lastCheckIn: checkin?.at ?? null, spent,
-      setup: { resume: resume > 0, profile: Boolean(profile?.confirmed), titles: s.titles.length > 0, sources: sources > 0, gmail: await vaultHas(env, "gmail"), claude: Boolean(checkin?.at) || (s.thinking === "api" && Boolean(env.ANTHROPIC_API_KEY)) },
+      enabled: s.agentEnabled, thinking: s.thinking, running, unanswered, events, recent,
+      counts: { week: lastWeek, total: byStatus.reduce((t, r) => t + (r.n as number), 0), waiting: WAITING.reduce((t, k) => t + (n[k] ?? 0), 0), interviews: n.interview ?? 0, offers: n.offer ?? 0, recommended, actions: open },
+      next: Object.fromEntries(tasks.map((t) => [t.name, t.next_at])), thinkingWaiting: waiting, lastCheckIn: checkin?.at ?? null, spent,
+      setup: { gmail: await vaultHas(env, "gmail"), calendar, claude: Boolean(checkin?.at) || (s.thinking === "api" && Boolean(env.ANTHROPIC_API_KEY)), resume: resume > 0, profile: Boolean(profile?.confirmed), titles: s.titles.length > 0 },
     };
   }],
 
@@ -76,51 +77,28 @@ const routes: [string, RegExp, Handler][] = [
   ["GET", /^\/applications\/(\d+)$/, async (c) => {
     const app = await needApp(c), job = (await getJob(c.env, app.job_id))!;
     return {
-      app: { ...app, fields: parseFields(app), answers: parseAnswers(app) }, job: { ...job, assessment: job.assessment && JSON.parse(job.assessment) },
-      sends: (await getSettings(c.env)).submitMode === "live",
-      events: await all(c.env, "SELECT from_status, to_status, note, at FROM application_events WHERE application_id = ? ORDER BY id", app.id),
-      emails: await all(c.env, "SELECT id, thread_id, sender, subject, received_at, kind, summary FROM emails WHERE application_id = ? ORDER BY received_at DESC", app.id),
+      app: { id: app.id, status: app.status, submitted_at: app.submitted_at, created_at: app.created_at, notes: app.notes, keep: Boolean(app.keep), cleared_at: app.cleared_at }, job: { ...job, assessment: job.assessment && JSON.parse(job.assessment) },
+      history: await all(c.env, "SELECT from_status, to_status, note, at FROM application_events WHERE application_id = ? ORDER BY at, id", app.id),
+      emails: await all(c.env, `SELECT e.id, e.thread_id, e.direction, e.sender, e.recipient, e.subject, e.received_at, e.kind, e.summary, e.body, e.suggested_reply, e.id IN (SELECT e.id ${UNANSWERED}) AS unanswered FROM emails e WHERE e.application_id = ? AND e.kind != 'unread' ORDER BY e.received_at DESC`, app.id),
+      people: await all(c.env, "SELECT id, name, title, email, phone, linkedin, linkedin_sure FROM contacts WHERE application_id = ? ORDER BY id", app.id),
+      events: await all(c.env, `${EVENTS} WHERE v.application_id = ? ORDER BY COALESCE(v.starts_at, v.due_at) DESC`, app.id),
       actions: await all(c.env, "SELECT id, kind, title, detail FROM action_items WHERE application_id = ? AND status = 'open'", app.id),
     };
   }],
-  // The one place an application is authorized. Edited answers count as Alex's own.
-  ["POST", /^\/applications\/(\d+)\/approve$/, async (c) => {
-    const { answers: edits, remember: keep } = await body(c, z.object({ answers: z.record(z.string(), Value).default({}), remember: z.boolean().default(true) }));
-    const app = await needApp(c), fields = parseFields(app), answers = parseAnswers(app);
-    if (app.status !== "awaiting_approval") bad("This application is not waiting for approval");
-    for (const [key, value] of Object.entries(edits)) {
-      const field = fields.find((f) => f.key === key);
-      const fitted = field && fit(field, value);
-      if (!fitted) bad(`“${field?.label ?? key}” does not accept that answer`);
-      else answers[key] = { value: fitted, source: "user", kind: answers[key]?.kind ?? "fact" };
-    }
-    if (keep) for (const f of fields) {
-      const a = answers[f.key];
-      // Prose is written for one job, so it is never reused
-      if (a && a.kind === "fact" && (a.source === "ai" || a.source === "user")) await remember(c.env, f.label, a.value);
-    }
-    await moveApp(c.env, app.id, "awaiting_approval", "approved", "", { answers: JSON.stringify(answers), approved_at: now(), attempts: 0, next_attempt_at: 0 }, c.actor);
-    await closeActions(c.env, app.id);
-  }],
-  // After a test run: Alex says to send this one
-  ["POST", /^\/applications\/(\d+)\/send$/, async (c) => {
-    if (!await moveApp(c.env, c.id, "filled", "approved", "Send it", { live: 1, approved_at: now(), attempts: 0, next_attempt_at: 0 }, c.actor)) bad("This application is not ready to send");
-    await closeActions(c.env, c.id);
-  }],
-  ["POST", /^\/applications\/(\d+)\/retry$/, async (c) => {
-    const app = await needApp(c);
-    if (app.submit_intent_at) bad("Submit was already pressed for this application, so it can't be tried again");
-    if (!await moveApp(c.env, app.id, ["failed", "manual"], "queued", "Try again", { attempts: 0, next_attempt_at: 0, error: null, approved_at: null, fields: "[]" }, c.actor)) bad("This application can't be tried again");
-    await closeActions(c.env, app.id);
+  // What Alex adds to a job: notes, the job post, and whether it is ever cleared
+  ["PUT", /^\/applications\/(\d+)$/, async (c) => {
+    const app = await needApp(c), d = await body(c, z.object({ notes: z.string().max(20_000).optional(), keep: z.boolean().optional(), description: z.string().trim().min(1).max(60_000).optional() }));
+    if (app.cleared_at && d.description) bad("This job's details were cleared. Set its status first to bring it back.");
+    await updateApp(c.env, app.id, { notes: d.notes ?? app.notes, keep: Number(d.keep ?? app.keep) });
+    if (d.description) await describeApplied(c.env, (await getJob(c.env, app.job_id))!, d.description);
   }],
   // Alex records what happened outside the agent
   ["POST", /^\/applications\/(\d+)\/status$/, async (c) => {
-    const { status } = await body(c, z.object({ status: z.enum(["submitted", "assessment", "interview", "offer", "rejected", "withdrawn", "manual"]) }));
+    const { status } = await body(c, z.object({ status: z.enum(["submitted", "assessment", "interview", "offer", "rejected", "withdrawn"]) }));
     const app = await needApp(c);
-    if (app.status === "submitting") bad("The agent is filling in this form right now. Wait a minute.");
     if (app.status === status) return;
-    const sent = status !== "withdrawn" && status !== "manual";
-    await moveApp(c.env, app.id, app.status, status, "Set by you", { ...(sent && !app.submitted_at ? { submitted_at: now() } : {}), ...(sent && app.status === "manual" ? { by_hand: 1 } : {}) }, c.actor);
+    await moveApp(c.env, app.id, app.status, status, "Set by you", status !== "withdrawn" && !app.submitted_at ? { submitted_at: now() } : {}, c.actor);
+    if (app.cleared_at && status !== "rejected" && status !== "withdrawn") await bringBack(c.env, app.id);
     await closeActions(c.env, app.id);
     await closeActions(c.env, app.id, ["status_check"]);   // these come from an email, and are now settled
   }],
@@ -129,28 +107,9 @@ const routes: [string, RegExp, Handler][] = [
     const problem = await mergeApplied(c.env, await needApp(c), (await getApp(c.env, into)) ?? bad("That application no longer exists"), c.actor);
     if (problem) bad(problem);
   }],
-  ["GET", /^\/applications\/(\d+)\/screenshot$/, async (c) => {
-    const app = await needApp(c), file = app.screenshot_key && await c.env.FILES.get(app.screenshot_key);
-    return file ? new Response(file.body, { headers: { "Content-Type": "image/jpeg" } }) : new Response("Not found", { status: 404 });
-  }],
-
   ["GET", /^\/actions$/, ({ env }) => all(env, `SELECT i.*, j.company, j.title AS job_title FROM action_items i LEFT JOIN applications a ON a.id = i.application_id LEFT JOIN jobs j ON j.id = a.job_id
-    WHERE i.status = 'open' ORDER BY CASE i.kind WHEN 'offer' THEN 0 WHEN 'interview' THEN 1 WHEN 'assessment' THEN 2 WHEN 'recruiter' THEN 3 WHEN 'verify' THEN 4 ELSE 5 END, i.id`).then((rows) => rows.map((r) => ({ ...r, payload: JSON.parse(r.payload as string) as unknown })))],
-  ["POST", /^\/actions\/(\d+)\/answer$/, async (c) => {
-    const { value, scope } = await body(c, z.object({ value: Value, scope: z.enum(["always", "company", "once"]) }));
-    const item = await c.env.DB.prepare("SELECT * FROM action_items WHERE id = ? AND kind = 'question' AND status = 'open'").bind(c.id).first<{ application_id: number; payload: string }>();
-    if (!item) return bad("That question is already answered");
-    const app = (await getApp(c.env, item.application_id))!, { key } = JSON.parse(item.payload) as { key: string };
-    const field = parseFields(app).find((f) => f.key === key)!, fitted = fit(field, value) ?? bad("Pick one of the options");
-    await updateApp(c.env, app.id, { answers: JSON.stringify({ ...parseAnswers(app), [key]: { value: fitted, source: "user", kind: "fact" } }) });
-    if (scope !== "once") await remember(c.env, field.label, fitted, scope === "company" ? (await getJob(c.env, app.job_id))!.company : "");
-    await c.env.DB.prepare("UPDATE action_items SET status = 'done', resolved_at = ? WHERE id = ?").bind(now(), c.id).run();
-    await log(c.env, "answered a question", field.label, { actor: c.actor, applicationId: app.id });
-    await continueIfAnswered(c, app.id);
-  }],
+    WHERE i.status = 'open' ORDER BY CASE i.kind WHEN 'calendar_check' THEN 0 WHEN 'event_done' THEN 1 WHEN 'date_check' THEN 2 ELSE 3 END, i.id`).then((rows) => rows.map((r) => ({ ...r, payload: JSON.parse(r.payload as string) as unknown })))],
   ["POST", /^\/actions\/(\d+)\/done$/, async (c) => {
-    const item = await c.env.DB.prepare("SELECT kind, application_id FROM action_items WHERE id = ? AND status = 'open'").bind(c.id).first<{ kind: string; application_id: number | null }>();
-    if (item && (item.kind === "sign_in" || (["question", "approval"].includes(item.kind) && item.application_id))) bad(item.kind === "sign_in" ? "Sign in, or withdraw the applications that wait for it" : "Answer it, or withdraw the application instead");
     await c.env.DB.prepare("UPDATE action_items SET status = 'done', resolved_at = ? WHERE id = ?").bind(now(), c.id).run();
   }],
   // Alex confirms an application that was found in an email
@@ -173,41 +132,50 @@ const routes: [string, RegExp, Handler][] = [
   }],
 
   ["GET", /^\/jobs$/, async ({ env }) => (await all(env, `SELECT id, company, title, location, remote, salary_min, salary_max, url, kind, status, reason, score, assessment, priority, found_at FROM jobs
-    WHERE status IN ('recommended', 'new', 'scoring', 'needs_description', 'low_match', 'filtered', 'dismissed', 'duplicate') ORDER BY priority DESC, score DESC, found_at DESC LIMIT 1000`)).map((j) => ({ ...j, assessment: j.assessment && JSON.parse(j.assessment as string) }))],
+    WHERE status IN ('recommended', 'saved', 'new', 'scoring', 'needs_description', 'low_match', 'filtered', 'dismissed', 'duplicate') ORDER BY priority DESC, score IS NULL, score DESC, found_at DESC LIMIT 1000`)).map((j) => ({ ...j, assessment: j.assessment && JSON.parse(j.assessment as string) }))],
   ["GET", /^\/jobs\/(\d+)\/description$/, async (c) => ({ description: (await getJob(c.env, c.id))?.description ?? "" })],
   ["POST", /^\/jobs$/, async (c) => {
     const j = await body(c, z.object({ url: z.url({ protocol: /^https?$/ }), company: z.string().trim().max(200).default(""), title: z.string().trim().max(300).default(""), location: z.string().trim().max(300).default(""), description: z.string().trim().max(60_000).default(""), alreadyApplied: z.boolean().default(false) }));
     const job = await addJob(c.env, j);
     await log(c.env, "added a job", `${job.title} at ${job.company}`, { actor: c.actor });
-    if (j.alreadyApplied) {
-      const res = await queueApplication(c.env, job.id, c.actor, true);
-      if ("reason" in res) return bad(res.reason);
-      await moveApp(c.env, res.id, "queued", "submitted", "Applied before", { submitted_at: now(), by_hand: 1 }, c.actor);
-    }
+    if (j.alreadyApplied) await recordApplied(c.env, job, c.actor);
     return { id: job.id };
   }],
-  ["POST", /^\/jobs\/(\d+)\/approve$/, async (c) => {
-    const { allowRepeat } = await body(c, z.object({ allowRepeat: z.boolean().default(false) }));
-    const res = await queueApplication(c.env, c.id, c.actor, allowRepeat);
-    return "reason" in res ? bad(res.reason) : res;
+  ["POST", /^\/jobs\/(\d+)\/applied$/, async (c) => ({ id: await recordApplied(c.env, (await getJob(c.env, c.id)) ?? bad("That job is no longer on the list"), c.actor) })],
+  // On Alex's own list of jobs to apply to
+  ["POST", /^\/jobs\/(\d+)\/save$/, async (c) => {
+    const { on } = await body(c, z.object({ on: z.boolean() }));
+    await c.env.DB.prepare(on ? "UPDATE jobs SET status = 'saved', reason = NULL WHERE id = ? AND status != 'applying'" : "UPDATE jobs SET status = CASE WHEN score IS NULL THEN 'needs_description' ELSE 'recommended' END WHERE id = ? AND status = 'saved'").bind(c.id).run();
   }],
   ["POST", /^\/jobs\/(\d+)\/dismiss$/, async (c) => { await c.env.DB.prepare("UPDATE jobs SET status = 'dismissed', reason = 'Dismissed by you' WHERE id = ? AND status != 'applying'").bind(c.id).run(); }],
-  ["POST", /^\/jobs\/(\d+)\/priority$/, async (c) => { const { on } = await body(c, z.object({ on: z.boolean() })); await c.env.DB.prepare("UPDATE jobs SET priority = ? WHERE id = ?").bind(Number(on), c.id).run(); }],
   ["POST", /^\/jobs\/(\d+)\/score$/, async (c) => {
     const { description } = await body(c, z.object({ description: z.string().trim().max(60_000).optional() }));
-    await c.env.DB.prepare("UPDATE jobs SET status = 'new', reason = NULL, priority = 1, description = COALESCE(?, description) WHERE id = ? AND status IN ('needs_description', 'filtered', 'low_match', 'dismissed')").bind(description || null, c.id).run();
+    await c.env.DB.prepare("UPDATE jobs SET status = 'new', reason = NULL, priority = 1, description = COALESCE(?, description) WHERE id = ? AND status IN ('needs_description', 'filtered', 'low_match', 'dismissed', 'saved')").bind(description || null, c.id).run();
     await c.env.DB.prepare("UPDATE tasks SET next_at = 0 WHERE name = 'discovery'").run();
   }],
 
-  ["GET", /^\/rejections$/, async ({ env }) => {
-    const sent = "FROM applications a JOIN jobs j ON j.id = a.job_id WHERE a.submitted_at IS NOT NULL";
-    const reached = "(SELECT MAX(CASE to_status WHEN 'interview' THEN 2 WHEN 'assessment' THEN 1 ELSE 0 END) FROM application_events e WHERE e.application_id = a.id)";
-    return {
-      rows: await all(env, `SELECT a.id, j.company, j.title, j.score, a.submitted_at, (SELECT MAX(at) FROM application_events e WHERE e.application_id = a.id AND e.to_status = 'rejected') AS rejected_at, ${reached} AS reached ${sent} AND a.status = 'rejected' ORDER BY rejected_at DESC`),
-      sent: await count(env, `SELECT COUNT(*) AS n ${sent}`),
-      byScore: await all(env, `SELECT CASE WHEN j.score >= 90 THEN '90 to 100' WHEN j.score >= 80 THEN '80 to 89' WHEN j.score >= 70 THEN '70 to 79' WHEN j.score IS NULL THEN 'Not scored' ELSE 'Below 70' END AS band, COUNT(*) AS sent, SUM(a.status = 'rejected') AS rejected, SUM(a.status IN ('interview', 'offer') OR ${reached} = 2) AS interviews ${sent} GROUP BY band ORDER BY MAX(COALESCE(j.score, -1)) DESC`),
-    };
+  ["GET", /^\/emails$/, async ({ env }) => ({
+    unanswered: await all(env, `SELECT ${EMAIL} ${UNANSWERED} ORDER BY e.received_at DESC LIMIT 100`),
+    all: await all(env, `SELECT ${EMAIL} FROM emails e LEFT JOIN applications a ON a.id = e.application_id LEFT JOIN jobs j ON j.id = a.job_id WHERE e.kind NOT IN ('other', 'job_alert', 'unread') AND e.subject != '' ORDER BY e.received_at DESC LIMIT 500`),
+  })],
+  ["POST", /^\/emails\/([\w-]+)\/no-reply$/, async (c) => { await c.env.DB.prepare("UPDATE emails SET needs_reply = 0 WHERE id = ?").bind(c.params[0]!).run(); }],
+
+  ["GET", /^\/events$/, async ({ env }) => ({ calendar: await hasCalendar(env), events: await all(env, `${EVENTS} WHERE v.status = 'open' OR COALESCE(v.starts_at, v.due_at) > ? ORDER BY COALESCE(v.starts_at, v.due_at)`, now() - 60 * DAY) })],
+  ["POST", /^\/events\/(\d+)\/(done|cancelled)$/, async (c) => { await c.env.DB.prepare("UPDATE events SET status = ?, dirty = 1, updated_at = ? WHERE id = ? AND status = 'open'").bind(c.params[1]!, now(), c.id).run(); await soon(c.env, "calendar"); }],
+  ["POST", /^\/events\/(\d+)\/replan$/, async (c) => { await replan(c.env, c.id); }],
+  // Alex says whether a calendar entry is this event
+  ["POST", /^\/events\/(\d+)\/same$/, async (c) => {
+    const { entry, same } = await body(c, z.object({ entry: z.string().min(1).max(1100), same: z.boolean() }));
+    await c.env.DB.prepare(same ? "UPDATE events SET calendar_id = ?, calendar_own = 0, dirty = 0 WHERE id = ?" : "UPDATE events SET not_same = ?, dirty = 1 WHERE id = ?").bind(entry, c.id).run();
+    await soon(c.env, "calendar");
   }],
+
+  // Only dates and outcomes, which stay after a job's details are cleared
+  ["GET", /^\/stats$/, async ({ env }) => ({
+    applications: await all(env, `SELECT a.id, a.status, COALESCE(a.submitted_at, a.created_at) AS at, (SELECT group_concat(DISTINCT to_status) FROM application_events e WHERE e.application_id = a.id) AS stages,
+      (SELECT MIN(e.at) FROM application_events e WHERE e.application_id = a.id AND e.to_status IN ('assessment', 'interview', 'offer', 'rejected')) AS answered_at, j.company, j.title FROM applications a JOIN jobs j ON j.id = a.job_id WHERE a.submitted_at IS NOT NULL ORDER BY at`),
+    emails: await all(env, "SELECT received_at AS at, direction FROM emails WHERE kind NOT IN ('other', 'job_alert', 'unread') AND received_at > ? ORDER BY at", now() - 84 * DAY),
+  })],
 
   ["GET", /^\/activity$/, async ({ env, url }) => ({
     log: await all(env, "SELECT id, at, actor, event, detail, level, application_id FROM activity WHERE id < ? ORDER BY id DESC LIMIT 200", Number(url.searchParams.get("before")) || Number.MAX_SAFE_INTEGER),
@@ -217,12 +185,12 @@ const routes: [string, RegExp, Handler][] = [
   ["POST", /^\/run\/(\w+)$/, async (c) => {
     const task = c.params[0] as Task;
     if (!TASKS.includes(task)) bad("Unknown task");
-    if (task !== "email" && !(await getSettings(c.env)).agentEnabled) bad("The agent is paused. Turn it on first.");
+    if (["discovery", "boards"].includes(task) && !(await getSettings(c.env)).agentEnabled) bad("The job search is off. Turn it on in Settings first.");
     await c.env.DB.prepare("UPDATE tasks SET next_at = 0 WHERE name = ?").bind(task).run();
     await log(c.env, `asked to run ${task} now`, "", { actor: c.actor });
   }],
 
-  ["GET", /^\/settings$/, async ({ env }) => ({ settings: await getSettings(env), gmail: await vaultHas(env, "gmail"), mail: { imported: Boolean(await count(env, "SELECT COUNT(*) AS n FROM mail_sync WHERE imported = 1")), found: await count(env, "SELECT COUNT(*) AS n FROM emails"), unread: await count(env, "SELECT COUNT(*) AS n FROM emails WHERE kind = 'unread'") }, gmailReady: Boolean(env.GOOGLE_CLIENT_ID && env.GOOGLE_CLIENT_SECRET), webhook: await vaultHas(env, "webhook"), apiKey: Boolean(env.ANTHROPIC_API_KEY), spent: await spentThisMonth(env) })],
+  ["GET", /^\/settings$/, async ({ env }) => ({ settings: await getSettings(env), gmail: await vaultHas(env, "gmail"), calendar: await hasCalendar(env), mail: { imported: Boolean(await count(env, "SELECT COUNT(*) AS n FROM mail_sync WHERE imported = 1")), found: await count(env, "SELECT COUNT(*) AS n FROM emails"), unread: await count(env, "SELECT COUNT(*) AS n FROM emails WHERE kind = 'unread'") }, gmailReady: Boolean(env.GOOGLE_CLIENT_ID && env.GOOGLE_CLIENT_SECRET), webhook: await vaultHas(env, "webhook"), apiKey: Boolean(env.ANTHROPIC_API_KEY), spent: await spentThisMonth(env) })],
   ["PUT", /^\/settings$/, async (c) => {
     const s = await body(c, Settings), old = await getSettings(c.env);
     await saveSettings(c.env, s);
@@ -240,26 +208,6 @@ const routes: [string, RegExp, Handler][] = [
   }],
   ["DELETE", /^\/webhook$/, async (c) => { await vaultDelete(c.env, "webhook"); await log(c.env, "removed the notification address", "", { actor: c.actor }); }],
 
-  // Sign-in windows for employer sites. The password is shown only when asked for, and each look is logged.
-  ["GET", /^\/accounts$/, ({ env }) => all(env, "SELECT a.id, a.host, a.company, a.email, a.signed_in_at, a.session_until FROM employer_accounts a ORDER BY a.company")],
-  ["POST", /^\/accounts\/(\d+)\/window$/, async (c) => {
-    const a = await needAccount(c);
-    return { url: await windows.open(c.env, a).catch((e) => { console.error("sign-in window", errorText(e)); return bad("The window could not be opened. Wait a minute and try again."); }) };
-  }],
-  ["POST", /^\/accounts\/(\d+)\/check$/, async (c) => windows.check(c.env, await needAccount(c))],
-  ["POST", /^\/accounts\/(\d+)\/password$/, async (c) => {
-    const a = await needAccount(c);
-    await log(c.env, "looked at a saved password", a.company, { actor: c.actor });
-    return { password: await readPassword(c.env, a) };
-  }],
-  ["PUT", /^\/accounts\/(\d+)$/, async (c) => {
-    const { email, password } = await body(c, z.object({ email: z.email().optional(), password: z.string().min(8).max(200).optional() }));
-    const a = await needAccount(c);
-    if (email) await c.env.DB.prepare("UPDATE employer_accounts SET email = ? WHERE id = ?").bind(email, a.id).run();
-    if (password) await setPassword(c.env, a, password);
-    await log(c.env, "changed a saved sign-in", a.company, { actor: c.actor });
-  }],
-
   ["GET", /^\/sources$/, ({ env }) => all(env, "SELECT s.*, (SELECT COUNT(*) FROM jobs j WHERE j.source_id = s.id) AS jobs FROM sources s ORDER BY company")],
   ["POST", /^\/sources$/, async (c) => {
     const { url, company } = await body(c, z.object({ url: z.string(), company: z.string().trim().max(200).default("") }));
@@ -272,7 +220,7 @@ const routes: [string, RegExp, Handler][] = [
   }],
   ["PUT", /^\/sources\/(\d+)$/, async (c) => { const { enabled } = await body(c, z.object({ enabled: z.boolean() })); await c.env.DB.prepare("UPDATE sources SET enabled = ? WHERE id = ?").bind(Number(enabled), c.id).run(); }],
 
-  ["GET", /^\/profile$/, async ({ env }) => ({ profile: await getProfile(env), resumes: await all(env, "SELECT id, label, file_name, size, is_default, created_at FROM resumes WHERE deleted_at IS NULL ORDER BY id DESC"), answers: (await all(env, "SELECT id, question, company, value, updated_at FROM answers ORDER BY question")).map((a) => ({ ...a, value: JSON.parse(a.value as string) as unknown })), reading: Boolean(await count(env, "SELECT COUNT(*) AS n FROM thinking WHERE kind = 'profile' AND status IN ('waiting', 'claimed')")) })],
+  ["GET", /^\/profile$/, async ({ env }) => ({ profile: await getProfile(env), resumes: await all(env, "SELECT id, label, file_name, size, is_default, created_at FROM resumes WHERE deleted_at IS NULL ORDER BY id DESC"), reading: Boolean(await count(env, "SELECT COUNT(*) AS n FROM thinking WHERE kind = 'profile' AND status IN ('waiting', 'claimed')")) })],
   ["PUT", /^\/profile$/, async (c) => {
     // A dashboard tab opened before an update may not know every detail, and must not erase it
     const old = (await getProfile(c.env))?.value;
@@ -306,13 +254,9 @@ const routes: [string, RegExp, Handler][] = [
   ["POST", /^\/resumes\/(\d+)\/default$/, async (c) => { await c.env.DB.prepare("UPDATE resumes SET is_default = (id = ?)").bind(c.id).run(); }],
   ["POST", /^\/resumes\/(\d+)\/read$/, async (c) => { const r = await c.env.DB.prepare("SELECT * FROM resumes WHERE id = ? AND deleted_at IS NULL").bind(c.id).first<ResumeRow>(); if (r) await queueResume(c.env, r); }],
   ["DELETE", /^\/resumes\/(\d+)$/, async (c) => {
-    if (await count(c.env, "SELECT COUNT(*) AS n FROM applications WHERE resume_id = ? AND status IN ('queued', 'preparing', 'thinking', 'sign_in', 'needs_input', 'awaiting_approval', 'approved', 'submitting', 'filled')", c.id)) bad("An application in progress uses this resume");
     const r = await c.env.DB.prepare("UPDATE resumes SET deleted_at = ?, is_default = 0 WHERE id = ? RETURNING r2_key, label").bind(now(), c.id).first<{ r2_key: string; label: string }>();
     if (r) { await c.env.FILES.delete(r.r2_key); await log(c.env, "deleted a resume", r.label, { actor: c.actor }); }
   }],
-  ["PUT", /^\/answers\/(\d+)$/, async (c) => { const { value } = await body(c, z.object({ value: Value })); await c.env.DB.prepare("UPDATE answers SET value = ?, updated_at = ? WHERE id = ?").bind(JSON.stringify(value), now(), c.id).run(); }],
-  ["DELETE", /^\/answers\/(\d+)$/, async (c) => { await c.env.DB.prepare("DELETE FROM answers WHERE id = ?").bind(c.id).run(); }],
-
   ["POST", /^\/gmail\/connect$/, async (c) => ({ url: await connectUrl(c.env, c.url.origin) })],
   ["GET", /^\/gmail\/callback$/, async (c) => {
     const code = c.url.searchParams.get("code"), state = c.url.searchParams.get("state");
@@ -320,8 +264,8 @@ const routes: [string, RegExp, Handler][] = [
     try {
       if (!code || !state) throw new Error("Google did not grant access");
       await finishConnect(c.env, c.url.origin, code, state);
-      await c.env.DB.batch([c.env.DB.prepare("UPDATE action_items SET status = 'done', resolved_at = ? WHERE dedupe = 'gmail' AND status = 'open'").bind(now()), c.env.DB.prepare("UPDATE tasks SET next_at = 0 WHERE name = 'email'")]);
-      await log(c.env, "connected Gmail", "Read only", { actor: c.actor });
+      await c.env.DB.batch([c.env.DB.prepare("UPDATE action_items SET status = 'done', resolved_at = ? WHERE dedupe IN ('gmail', 'calendar-access', 'calendar-error') AND status = 'open'").bind(now()), c.env.DB.prepare("UPDATE tasks SET next_at = 0 WHERE name = 'email'")]);
+      await log(c.env, "connected Google", (await hasCalendar(c.env)) ? "Gmail, read only, and the calendar" : "Gmail, read only", { actor: c.actor });
     } catch (e) { result = errorText(e); }
     return new Response(null, { status: 303, headers: { Location: `/private/jobs/#/settings?gmail=${encodeURIComponent(result)}` } });
   }],

@@ -17,14 +17,11 @@
   // The agent's heartbeat. Each task decides for itself whether it is due (src/tick.ts).
   "triggers": { "crons": ["* * * * *"] },
   "limits": { "cpu_ms": 300000 },
-  // Code in src/forms.ts is sent into web pages, where esbuild's name helper does not exist
-  "keep_names": false,
   "d1_databases": [
     // The deploy workflow fills in the ID (scripts/configure.mjs)
     { "binding": "DB", "database_name": "job-agent", "database_id": "00000000-0000-0000-0000-000000000000", "migrations_dir": "migrations" }
   ],
   "r2_buckets": [{ "binding": "FILES", "bucket_name": "job-agent-files" }],
-  "browser": { "binding": "BROWSER" },
   "observability": { "enabled": true }
   // Secrets, set once with `wrangler secret put` (docs/DEPLOY.md):
   //   AGENT_KEY, MASTER_KEY, ANTHROPIC_API_KEY,

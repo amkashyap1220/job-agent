@@ -1,30 +1,30 @@
 import { describe, expect, it, vi } from "vitest";
 import { ai } from "../../src/ai";
-import { addApplied } from "../../src/applied";
+import { addApplied, alreadyApplied, recordApplied } from "../../src/applied";
 import { vaultPut } from "../../src/crypto";
-import { moveApp } from "../../src/db";
+import { getJob, moveApp } from "../../src/db";
 import { bodyText, connectUrl, finishConnect } from "../../src/gmail";
 import { think } from "../../src/queue";
 import { claim, finish, thinkWithApi } from "../../src/thinking";
 import { runTask, tick } from "../../src/tick";
-import { queueApplication } from "../../src/workflow";
-import { actions, answerNext, call, env, job, ready, status, web } from "./help";
+import { actions, answerNext, call, env, job, profile, ready, status, web } from "./help";
 
-const applied = async () => { const r = await queueApplication(env, await job(), "agent") as { id: number }; await moveApp(env, r.id, "queued", "submitted", "", { submitted_at: 1 }); return r.id; };
+const calendarOn = () => env.DB.prepare("INSERT INTO calendar_sync (id, granted) VALUES (1, 1)").run();
+const applied = async (over = {}) => recordApplied(env, (await getJob(env, await job(over)))!, "Alex");
+const repeat = async (print: string) => alreadyApplied(env, (await getJob(env, await job({ fingerprint: print })))!);
 const text = "Unfortunately we are moving forward with other candidates.";
 const mail = async (_apps: number[] = [], body = text) => {
   await env.DB.prepare("INSERT INTO emails (id, thread_id, sender, subject, received_at, kind, created_at) VALUES ('m1', 't1', 'hr@beta.example', 'Your application', ?, 'unread', 1)").bind(Date.now()).run();
   await think(env, "email", "m1", { subject: "Your application", text: body });
 };
-const reading = (o: object) => ({ kind: "rejection", applicationId: null, confidence: "high", evidence: text, summary: "They said no.", needsReply: false, suggestedReply: "", jobs: [], candidateApplied: true, company: "", role: "", ...o });
+const reading = (o: object) => ({ kind: "rejection", applicationId: null, confidence: "high", evidence: text, summary: "They said no.", needsReply: false, suggestedReply: "", jobs: [], people: [], schedule: [], candidateApplied: true, company: "", role: "", ...o });
 
 describe("email", () => {
   it("updates the status on clear evidence", async () => {
     await ready(); const id = await applied(); await mail([id]);
     await answerNext(reading({ applicationId: id }));
     expect(await status(id)).toBe("rejected"); expect(await actions()).toEqual([]);
-    const stats = (await call("/rejections")).body;
-    expect(stats).toMatchObject({ sent: 1, rows: [{ id }], byScore: [{ band: "80 to 89", sent: 1, rejected: 1, interviews: 0 }] });
+    expect((await call("/stats")).body.applications).toMatchObject([{ id, status: "rejected", stages: "submitted,rejected" }]);
   });
   it.each([["low confidence", { confidence: "medium" }], ["a quote that isn't in the email", { evidence: "You are hired" }]])("asks instead on %s", async (_n, o) => {
     await ready(); const id = await applied(); await mail([id]);
@@ -36,11 +36,11 @@ describe("email", () => {
     await answerNext(reading({ applicationId: id }));
     expect(await status(id)).toBe("withdrawn");
   });
-  it("always tells Alex about an interview, with a draft and no reply sent", async () => {
+  it("shows an interview request until Alex answers it, with a draft and no reply sent", async () => {
     await ready(); const id = await applied(); await mail([id], "Can we talk on Tuesday?");
     await answerNext(reading({ kind: "interview", applicationId: id, evidence: "Can we talk on Tuesday?", needsReply: true, suggestedReply: "Thanks." }));
     expect(await status(id)).toBe("interview");
-    expect(JSON.parse((await actions("interview"))[0].payload)).toMatchObject({ suggestedReply: "Thanks." });
+    expect((await call("/emails")).body.unanswered).toMatchObject([{ id: "m1", suggested_reply: "Thanks." }]);
   });
   it("a confirmation settles an unverified application", async () => {
     await ready(); const id = await applied(); await env.DB.prepare("UPDATE applications SET status = 'unverified', submitted_at = NULL").run(); await mail([id], "We received your application");
@@ -56,14 +56,15 @@ describe("email", () => {
     expect(bodyText({ parts: [{ mimeType: "text/html", body: { data: b('<a href="https://x.example/1">Dev</a>') } }] })).toBe("Dev (https://x.example/1)");
     expect(bodyText({ mimeType: "text/plain", body: { data: b("hi") } })).toBe("hi");
   });
-  it("asks Google for read-only access, and accepts each sign-in once", async () => {
+  it("asks Google to read mail and add events, and accepts each sign-in once", async () => {
     const url = new URL(await connectUrl(env, "https://alexanderk.dev"));
-    expect(url.searchParams.get("scope")).toBe("https://www.googleapis.com/auth/gmail.readonly");
-    web({ "oauth2.googleapis.com/token": { access_token: "a", refresh_token: "r" } });
+    expect(url.searchParams.get("scope")).toBe("https://www.googleapis.com/auth/gmail.readonly https://www.googleapis.com/auth/calendar.events.owned");
+    web({ "oauth2.googleapis.com/token": { access_token: "a", refresh_token: "r", scope: "https://www.googleapis.com/auth/gmail.readonly" } });
     const state = url.searchParams.get("state")!;
     await expect(finishConnect(env, "https://alexanderk.dev", "code", "wrong")).rejects.toThrow();
     await finishConnect(env, "https://alexanderk.dev", "code", state);
     await expect(finishConnect(env, "https://alexanderk.dev", "code", state)).rejects.toThrow();
+    expect((await call("/settings")).body).toMatchObject({ gmail: true, calendar: false });
   });
 });
 
@@ -85,7 +86,7 @@ describe("applications Alex sent without the agent", () => {
     }));
     return asked;
   };
-  const connect = async (mails: [number, string, string, string][]) => { await ready({ agentEnabled: false }); await vaultPut(env, "gmail", "r"); return inbox(mails); };
+  const connect = async (mails: [number, string, string, string][]) => { await ready({ agentEnabled: false }); await vaultPut(env, "gmail", "r"); await calendarOn(); return inbox(mails); };
   const read = (o: object) => { const { suggestedReply: _s, jobs: _j, ...r } = reading({ kind: "confirmation", ...o }); return r; };
   const apps = async () => (await env.DB.prepare("SELECT a.id, a.status, a.by_hand, a.submitted_at, j.company, j.title FROM applications a JOIN jobs j ON j.id = a.job_id ORDER BY a.id").all<any>()).results;
   const ago = (t: number) => Math.round((Date.now() - t) / DAY);
@@ -114,7 +115,7 @@ describe("applications Alex sent without the agent", () => {
     expect(more).toEqual([]);
     expect(a).toMatchObject({ company: "Beta", title: "Developer", status: "rejected", by_hand: 1 }); expect(ago(a.submitted_at)).toBe(50);
     const seen = (await call(`/applications/${a.id}`)).body;
-    expect(seen.events.map((e: any) => [e.to_status, ago(e.at)])).toEqual([["submitted", 50], ["interview", 40], ["rejected", 30]]);
+    expect(seen.history.map((e: any) => [e.to_status, ago(e.at)])).toEqual([["submitted", 50], ["interview", 40], ["rejected", 30]]);
     expect(seen.emails).toHaveLength(3);
     expect(await actions()).toEqual([]);
   });
@@ -143,25 +144,24 @@ describe("applications Alex sent without the agent", () => {
     const hi = "Beta would like to interview you for Developer.";
     await connect([[3, "a@beta.example", "Hello", hi]]); await tick(env);
     await answerNext({ readings: [read({ emailId: "m0", kind: "interview", company: "Beta", role: "Developer", evidence: hi })] });
-    expect(await apps()).toMatchObject([{ status: "interview" }]); expect(await actions("interview")).toHaveLength(1);
+    expect(await apps()).toMatchObject([{ status: "interview" }]);
   });
   it("counts them when checking for repeats, also with a shortened or missing title", async () => {
     await ready();
     const add = (company: string, role: string) => addApplied(env, { company, role, status: "submitted", at: 1, url: "", note: "" });
     const seen = await job({ company: "Beta Inc.", title: "Developer", fingerprint: "beta|developer" });
     await add("Beta", "Developer"); await add("Gamma", "");
-    expect((await env.DB.prepare("SELECT status FROM jobs WHERE id = ?").bind(seen).first<any>()).status).toBe("duplicate");
+    expect((await env.DB.prepare("SELECT status FROM jobs WHERE id = ?").bind(seen).first<any>()).status).toBe("applying");
     for (const [print, blocked] of [["beta|developer", true], ["beta|developer billing", true], ["beta|designer", false], ["gamma|anything", true], ["betamax|developer", false]] as const) {
-      const r = await queueApplication(env, await job({ fingerprint: print }), "agent");
-      expect("reason" in r, print).toBe(blocked);
+      expect(Boolean(await repeat(print)), print).toBe(blocked);
     }
   });
-  it("stops the agent's own application when Alex has already sent one", async () => {
+  it("uses the job on the list when an email confirms it, so the description is kept", async () => {
     await connect([[2, "a@beta.example", "Thanks", T]]);
-    const r = await queueApplication(env, await job({ title: "Developer", fingerprint: "beta|developer" }), "agent") as { id: number };
-    await env.DB.prepare("UPDATE applications SET status = 'awaiting_approval'").run(); await tick(env);
+    const id = await job({ title: "Developer", fingerprint: "beta|developer", status: "saved" }); await tick(env);
     await answerNext({ readings: [read({ emailId: "m0", company: "Beta", role: "Developer", evidence: T })] });
-    expect(await apps()).toMatchObject([{ id: r.id, status: "submitted", by_hand: 1 }]);
+    const [a, ...more] = await apps(); expect(more).toEqual([]);
+    expect((await call(`/applications/${a.id}`)).body.job).toMatchObject({ id, description: "We need C#.", status: "applying" });
   });
   it("fills in the position when a later email names it", async () => {
     const t = "Thank you for applying to Beta."; await connect([[20, "a@beta.example", "Thanks", t], [10, "a@beta.example", "Update", NO]]); await tick(env);
@@ -176,16 +176,16 @@ describe("applications Alex sent without the agent", () => {
     await answerNext({ readings: ["m0", "m1"].map((emailId) => read({ emailId, kind: "assessment", company: "Beta", role: "Developer", evidence: t })) });
     expect(await apps()).toMatchObject([{ id: first.id, status: "submitted" }]);
     const [item, ...more] = await actions(); expect(more).toEqual([]);
-    expect(item).toMatchObject({ kind: "assessment", application_id: first.id }); expect(JSON.parse(item.payload)).toMatchObject({ unsure: true, suggestedStatus: "assessment" });
-    expect(await queueApplication(env, await job({ fingerprint: "beta|developer" }), "agent")).toHaveProperty("reason");
-    expect(await queueApplication(env, await job({ fingerprint: "betamax|developer" }), "agent")).toHaveProperty("id");
+    expect(item).toMatchObject({ kind: "status_check", application_id: first.id }); expect(JSON.parse(item.payload)).toMatchObject({ suggestedStatus: "assessment" });
+    expect(await repeat("beta|developer")).toBeTruthy();
+    expect(await repeat("betamax|developer")).toBeNull();
   });
   it("links an interview request that names the job but doesn't say Alex applied, even if it is read first", async () => {
     const hi = "We would like to interview you for Developer at Beta.";
     await connect([[20, "a@beta.example", "Thanks", T], [2, "b@beta.example", "Interview", hi]]); await tick(env);
     await answerNext({ readings: [read({ emailId: "m1", kind: "interview", company: "Beta", role: "Developer", evidence: hi, candidateApplied: false }), read({ emailId: "m0", company: "Beta", role: "Developer", evidence: T })] });
     const [a] = await apps(); expect(a.status).toBe("interview");
-    expect((await actions("interview"))[0].application_id).toBe(a.id);
+    expect((await call(`/applications/${a.id}`)).body.emails).toHaveLength(2);
   });
   it("joins two entries for one application", async () => {
     await ready();
@@ -195,8 +195,8 @@ describe("applications Alex sent without the agent", () => {
     expect((await call(`/applications/${b}/join`, "POST", { into: a })).status).toBe(200);
     expect(await apps()).toMatchObject([{ id: a, status: "assessment", submitted_at: 5, company: "Beta Trading" }]);
     const seen = (await call(`/applications/${a}`)).body; expect(seen.emails).toHaveLength(1);
-    expect(seen.events.map((e: any) => e.to_status)).toEqual(["submitted", "assessment"]);
-    const mine = await queueApplication(env, await job({ fingerprint: "gamma|developer" }), "agent") as { id: number };
+    expect(seen.history.map((e: any) => e.to_status)).toEqual(["submitted", "assessment"]);
+    const mine = { id: await applied({ fingerprint: "gamma|developer" }) };
     expect((await call(`/applications/${mine.id}/join`, "POST", { into: a })).status).toBe(400);
   });
   it("asks which one when two applications could fit", async () => {
@@ -251,19 +251,34 @@ describe("schedule", () => {
     await Promise.all([go(), go()]); await go();
     expect(runs).toBe(1);
   });
-  it("does nothing while paused", async () => { await ready({ agentEnabled: false }); await job({ status: "new" }); await tick(env); expect((await env.DB.prepare("SELECT COUNT(*) AS n FROM runs").first<any>()).n).toBe(0); });
+  it("looks for no jobs while paused", async () => { await ready({ agentEnabled: false }); await job({ status: "new" }); await tick(env); expect((await env.DB.prepare("SELECT COUNT(*) AS n FROM runs").first<any>()).n).toBe(0); });
   it("a failing task is recorded and tried again next time", async () => {
     await runTask(env, "discovery", 60_000, async () => { throw new Error("boom"); });
     expect((await call("/activity")).body.runs[0]).toMatchObject({ status: "error", error: "boom" });
   });
   it("asks Alex to reconnect when Gmail access ends", async () => {
-    await ready(); await vaultPut(env, "gmail", "old"); web({ "oauth2.googleapis.com/token": Response.json({ error: "invalid_grant" }, { status: 400 }) });
+    await ready(); await calendarOn(); await vaultPut(env, "gmail", "old"); web({ "oauth2.googleapis.com/token": Response.json({ error: "invalid_grant" }, { status: 400 }) });
     await tick(env); await tick(env);
     expect(await actions("system")).toHaveLength(1);
   });
 });
 
 describe("dashboard API", () => {
+  it("keeps a profile saved before these details existed, and an old tab can't erase them", async () => {
+    await ready();
+    const old: any = profile(); for (const k of ["middleName", "preferredName", "address1", "address2", "zip"]) delete old.contact[k];
+    delete old.workAuthorization.over18; delete old.preferences.noticePeriod; delete old.preferences.heardAbout;
+    await env.DB.prepare("UPDATE profile SET value = ?").bind(JSON.stringify(old)).run();
+    const read = (await call("/profile")).body.profile;
+    expect(read.confirmed).toBe(true);
+    expect(read.value).toMatchObject(old);
+    expect(read.value.contact.zip).toBe("");
+    expect((await call("/profile", "PUT", profile())).status).toBe(200);
+    expect((await call("/profile", "PUT", old)).status).toBe(200);
+    expect((await call("/profile")).body.profile.value).toEqual(profile());
+    expect((await call("/profile", "PUT", null)).status).toBe(400);
+  });
+
   it("takes a PDF resume, queues it, and turns away other files", async () => {
     const form = (body: string) => { const d = new FormData(); d.set("file", new File([body], "my résumé.pdf")); d.set("label", "Main"); return d; };
     expect((await call("/resumes", "POST", form("<html>"))).status).toBe(400);
@@ -278,7 +293,7 @@ describe("dashboard API", () => {
   });
   it("shows an overview", async () => {
     await ready(); const id = await applied(); await moveApp(env, id, "submitted", "interview");
-    expect((await call("/overview")).body.counts).toMatchObject({ total: 1, waiting: 1, interviews: 1, rejections: 0, offers: 0 });
+    expect((await call("/overview")).body.counts).toMatchObject({ total: 1, waiting: 1, interviews: 1, offers: 0 });
   });
   it("records jobs applied to by hand", async () => {
     await ready();

@@ -10,52 +10,50 @@ GitHub Actions only tests and deploys. It is not the scheduler: its timers can s
 
 | | Per month |
 | --- | --- |
-| Cloudflare Workers Paid, with D1, R2 and 10 hours of browser time | $5 |
+| Cloudflare Workers Paid, with D1 and R2 | $5 |
 | GitHub Actions within the included minutes | $0 |
 | Scheduled Claude task | Uses the Claude subscription's limits |
-| Claude API instead, at 40 scores and 15 applications a day (estimate) | About $75 with Opus 5.6, about half with Sonnet 5.6 |
 
-## What it can and can't do
+Settings can switch to the paid Claude API instead, with a monthly limit.
 
-| Site | Finds jobs | Fills in the form |
-| --- | --- | --- |
-| Greenhouse, Lever, Ashby, Recruitee | Yes | Yes |
-| SmartRecruiters | Yes | No: it turns automated browsers away, so the agent prepares a link |
-| Workday | Yes, where robots.txt allows it | Yes, after you press Create Account or Sign In |
-| A company's own career page | Yes, when it leads to one of the sites above | As above |
-| iCIMS | No | No: its terms forbid bots on icims.com and its subdomains, where employers' portals are |
-| LinkedIn | Only from alert emails and links you paste | No: its rules forbid bots. Claude looks for the same job on the employer's own site, and the agent applies there |
+## Email
 
-- **Workday accounts.** Each employer has its own. Workday's account page is reported to have a field meant only for bots and a click check on its button, so the agent does not press that button. It opens a browser window with your email and a new password filled in, you press Create Account or Sign In, and the agent carries on. It opens the verification email's link itself, only when the link leads to that employer's own Workday site.
-- **Workday's terms.** Its [site terms](https://www.workday.com/en-us/legal/site-terms.html) forbid applications that interact with its sites without written consent. They cover workday.com and pages that refer to them. Whether employers' career sites do is unclear, and each employer may have terms of its own.
-- **The first Workday and the first Recruitee application wait for you.** Until one has gone through on that site, the agent fills in the form and shows you the picture before sending, whatever the approval setting.
-- **A Workday test run leaves a draft.** Workday saves each page as it is filled in, so the employer's site keeps an unfinished application.
-- It stops at any CAPTCHA, sign-in or security check and hands the job over. Browser Run always identifies itself as a bot, and the agent does nothing to hide that, so some employers will turn it away.
-- Form filling is tested against copies of typical forms. Real forms vary, which is why it starts in test mode.
-- Except on Workday, a half-filled form can't be resumed. The agent keeps the answers and fills in the form again from the start.
+- Every 15 minutes the Worker collects job email, received and sent, and anything else in a conversation it already follows. The first pass goes back two months. The hourly Claude task reads it.
+- An application is added only when the email itself shows it was sent and names the company. Anything less clear becomes a question.
+- An email waits for a reply if the sender expects one and nothing was sent since, in that conversation or about that job. Employers often switch between conversations and addresses, so the conversation alone is not enough.
+- The text of an email is kept only if it belongs to an application. Sent mail that turns out not to be about a job leaves only its ID.
+- Gmail access is read only, so nothing is ever sent.
+
+## Calendar
+
+- A date counts only if Claude copies the sentence that gives it, and code finds that sentence in the email or its invitation.
+- Interviews go at their time. Assessments go at the first free time in the hours set in Settings, from tomorrow on, at least a day before the deadline and not on a holiday if possible.
+- Nothing is added if the calendar already has it: the same invitation, an entry at that time that names the company or a person there, or one that says it is an interview. An entry at the same time that names neither is a question.
+- An entry the agent did not make is never changed. One it made can be moved or deleted, and stays that way unless the employer changes the date.
+- It sees only the main calendar of the connected Google account.
+
+## Clearing old jobs
+
+After a rejection, or 45 days without an email or a change, the description, emails, people and notes of a job are deleted. The company, title, dates and outcome stay for the charts and to recognize repeats. Jobs with an open interview or deadline, offers, and jobs marked "Keep everything" stay. Gmail keeps the emails, and setting the job's status collects them again.
+
+## Where jobs come from
+
+| Site | How |
+| --- | --- |
+| Greenhouse, Lever, Ashby, SmartRecruiters, Recruitee | Their public job feeds, employer by employer |
+| Workday | The employer's own job page, where robots.txt allows it |
+| Dice | Its search service for AI agents. It gives short summaries, so Claude looks for the full post on the employer's site. |
+| Remotive | Its public feed, at most four times a day |
+| LinkedIn, Indeed, ZipRecruiter, Glassdoor and others | Only their job alert emails and links pasted by hand. The agent never opens these sites. |
+
+LinkedIn profiles of people are taken from emails or from ordinary web search results, never from LinkedIn itself. One from a search is marked as a possible match.
 
 ## Rules the code enforces
 
-- **Nothing is made up.** Every claim from Claude needs words copied from the profile, and code checks they are there. Questions about identity, legal status, pay and consent never go to Claude.
-- **Nothing is sent without permission.** `approved_at` is set only by you, or by the "Only ask when an answer is new" setting, which needs every answer to have been approved before.
-- **Applications you send yourself count too.** The first Gmail pass goes back two months. An application is added only when the email itself shows you applied and names the company; anything less clear becomes a question.
-- **Nothing is sent twice.** One application per job (a database constraint), a check for the same company and title, and `submit_intent_at`, which is saved before submit is pressed and never cleared once data may have left the browser.
-- **Employers never get an automatic reply.** Gmail access is read only.
+- **Nothing is made up.** Names, dates and quotes from Claude must be in the email, and claims about fit must be in the profile. Code checks both.
+- **It never applies or replies.** There is no code for either.
 - **Everything is logged.** The audit log can't be edited or deleted, by database trigger.
 
-## States of an application
+## Status of an application
 
-`queued > preparing > thinking > needs_input > awaiting_approval > approved > submitting > submitted > assessment / interview / offer / rejected`
-
-A Workday form goes round `queued > preparing > thinking / needs_input` until its last page, because each page shows its questions only once the one before is filled in.
-
-Side exits: `sign_in` (you sign in to the employer's site), `filled` (test run, waiting for your yes), `manual` (you apply), `unverified` (submit was pressed, nothing confirmed it), `failed`, `withdrawn`.
-
-## Not built yet
-
-- Oracle Recruiting. Oracle's [terms](https://www.oracle.com/legal/terms/) forbid robots on "the Oracle Web sites", and its own [careers site](https://www.oracle.com/careers/terms-conditions/) is under them. Whether other employers' Oracle-hosted sites are is unclear, as with Workday. Employers can also turn on hCaptcha.
-- SuccessFactors. SAP's website terms leave its cloud products out, and no rule against bots was found. It usually needs an account for each employer, and its form has to be seen before the agent can be taught to fill it in.
-- SmartRecruiters. Its candidate terms don't mention bots, but its application pages are reported to sit behind DataDome, which blocks automated browsers. The agent does not work around that.
-- iCIMS, for the reason in the table.
-- Sending replies from the dashboard. Drafts are shown, and you send them from Gmail.
-- Outlook, cover letter uploads, and choosing a resume per job.
+`submitted > assessment > interview > offer`, or `rejected`, `withdrawn`, or `stale` after 45 quiet days. `unverified` is left from the version that filled in forms.

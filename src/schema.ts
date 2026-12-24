@@ -11,10 +11,13 @@ const model = z.enum(Object.keys(MODELS) as [Model, ...Model[]]);
 
 const words = z.array(z.string().trim().min(1).max(120)).max(100);
 
+const clock = z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/, "Use a time such as 17:30");
+const hours = (from: string, to: string) => z.object({ from: clock, to: clock }).refine((h) => h.from < h.to, "The end must be after the start").default({ from, to });
+
 export const Settings = z.object({
+  /** Looks for jobs. Email and the calendar have their own switches. */
   agentEnabled: z.boolean().default(false),
   searchEveryHours: z.number().min(1).max(168).default(4),
-  maxApplicationsPerDay: z.number().int().min(0).max(50).default(15),
   maxScoredPerDay: z.number().int().min(0).max(500).default(40),
   minScore: z.number().int().min(0).max(100).default(70),
   titles: words.default([]),
@@ -24,19 +27,16 @@ export const Settings = z.object({
   excludeCompanies: words.default([]),
   excludeKeywords: words.default([]),
   findBoards: z.boolean().default(true),
-  /** Prepare applications for qualified jobs without waiting for a yes on each job */
-  autoPrepare: z.boolean().default(false),
-  /** always: every application waits for approval. known_answers: only those with an answer not approved before. */
-  approval: z.enum(["always", "known_answers"]).default("always"),
-  /** test: fill in the form, take a picture and stop. live: press submit. */
-  submitMode: z.enum(["test", "live"]).default("test"),
   /** scheduled: a scheduled Claude task on the Claude subscription does the thinking. api: the paid Claude API does. */
   thinking: z.enum(["scheduled", "api"]).default("scheduled"),
   apiModel: model.default("claude-opus-5-6"),
   monthlyApiBudgetUsd: z.number().min(0).max(1000).default(30),
-  writingNotes: z.string().max(2000).default(""),
   emailEnabled: z.boolean().default(true),
   emailEveryMinutes: z.number().int().min(5).max(1440).default(15),
+  calendarEnabled: z.boolean().default(true),
+  /** When Alex can do an online assessment */
+  weekdayHours: hours("17:30", "21:00"),
+  weekendHours: hours("10:00", "17:00"),
   notify: z.boolean().default(false),
   timezone: z.string().max(60).refine((tz) => { try { new Intl.DateTimeFormat("en", { timeZone: tz }); return true; } catch { return false; } }, "Unknown time zone").default("America/Chicago"),
 });
@@ -85,26 +85,9 @@ export function completeProfile(raw: unknown, old?: Profile): unknown {
   };
 }
 
-export type FieldType = "text" | "textarea" | "select" | "multiselect" | "checkbox" | "file";
-export interface Field {
-  key: string;
-  label: string;
-  type: FieldType;
-  required: boolean;
-  options: string[];
-}
-export interface Answer {
-  value: string | string[];
-  source: "profile" | "library" | "ai" | "user" | "resume";
-  /** fact: a statement about the candidate. written: prose drafted for this application. */
-  kind: "fact" | "written";
-  evidence?: string[];
-}
-export type Answers = Record<string, Answer>;
-
 export interface Requirement { requirement: string; importance: "must" | "nice"; met: "yes" | "partial" | "no"; evidence: string }
 export interface Assessment { summary: string; requirements: Requirement[]; concerns: string[]; preferenceConflicts: string[] }
 
-/** Employers have the application, or it has reached an outcome */
-export const SENT = ["submitted", "assessment", "interview", "offer", "rejected"] as const;
+/** Applications still in play */
+export const ACTIVE = ["submitted", "assessment", "interview", "offer", "unverified"] as const;
 export const WAITING = ["submitted", "assessment", "interview"] as const;

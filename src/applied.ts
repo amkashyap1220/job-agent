@@ -1,6 +1,5 @@
 /** What Alex has already applied to, including applications the agent did not send. */
-import { vaultHas } from "./crypto";
-import { getApp, getSettings, log, type AppRow, type JobRow } from "./db";
+import { getApp, log, type AppRow, type JobRow } from "./db";
 import type { Env } from "./env";
 import { fingerprint, norm, now } from "./util";
 
@@ -51,13 +50,16 @@ export async function findApplied(env: Env, company: string, role: string): Prom
   return { app: one && await getApp(env, one.id), exact: exact.length === 1, sure: Boolean(one) && (exact.length === 1 || !print.role || !one!.role), several: pool.length > 1 };
 }
 
-/** Records an application Alex sent outside the agent */
+/** Records an application that shows up in email */
 export async function addApplied(env: Env, a: { company: string; role: string; status: string; at: number; url: string; note: string }, actor = "agent"): Promise<AppRow | null> {
   const print = fingerprint(a.company, a.role);
-  // The company and title are the job's ID here, so two emails about one application can't add it twice
-  await env.DB.prepare(`INSERT INTO jobs (kind, external_id, company, title, url, fingerprint, status, found_at) VALUES ('email', ?1, ?2, ?3, ?4, ?1, 'applying', ?5) ON CONFLICT DO NOTHING`)
+  // A job on the list of recommendations brings its description along. Otherwise the company and title are the job's ID, so two emails
+  // about one application can't add it twice.
+  const listed = await env.DB.prepare("SELECT id FROM jobs WHERE fingerprint = ? AND kind != 'email' AND id NOT IN (SELECT job_id FROM applications) ORDER BY description IS NULL, id LIMIT 1").bind(print).first<{ id: number }>();
+  if (listed) await env.DB.prepare("UPDATE jobs SET status = 'applying', reason = NULL WHERE id = ?").bind(listed.id).run();
+  else await env.DB.prepare(`INSERT INTO jobs (kind, external_id, company, title, url, fingerprint, status, found_at) VALUES ('email', ?1, ?2, ?3, ?4, ?1, 'applying', ?5) ON CONFLICT DO NOTHING`)
     .bind(print, a.company, a.role || NO_ROLE, a.url, now()).run();
-  const job = (await env.DB.prepare("SELECT id FROM jobs WHERE kind = 'email' AND external_id = ?").bind(print).first<{ id: number }>())!;
+  const job = listed ?? (await env.DB.prepare("SELECT id FROM jobs WHERE kind = 'email' AND external_id = ?").bind(print).first<{ id: number }>())!;
   const row = await env.DB.prepare(`INSERT INTO applications (job_id, status, by_hand, submitted_at, created_at, updated_at) VALUES (?1, ?2, 1, ?3, ?3, ?4) ON CONFLICT DO NOTHING RETURNING id`)
     .bind(job.id, a.status, a.at, now()).first<{ id: number }>();
   if (!row) return env.DB.prepare("SELECT * FROM applications WHERE job_id = ?").bind(job.id).first<AppRow>();
@@ -66,10 +68,23 @@ export async function addApplied(env: Env, a: { company: string; role: string; s
     event(null, "submitted", a.status === "submitted" ? a.note : "You applied on or before this day"),
     ...(a.status === "submitted" ? [] : [event("submitted", a.status, a.note)]),
     // The same job, found by the agent but not applied to yet
-    env.DB.prepare("UPDATE jobs SET status = 'duplicate', reason = 'You already applied to this yourself' WHERE fingerprint = ? AND status IN ('new', 'scoring', 'recommended', 'needs_description', 'low_match')").bind(print),
+    env.DB.prepare("UPDATE jobs SET status = 'duplicate', reason = 'You already applied to this yourself' WHERE fingerprint = ? AND status IN ('new', 'scoring', 'recommended', 'saved', 'needs_description', 'low_match')").bind(print),
   ]);
   await log(env, "added an application you sent yourself", `${a.role || NO_ROLE} at ${a.company}`, { applicationId: row.id, actor });
   return getApp(env, row.id);
+}
+
+/** Alex applied to a job on the list. Returns the application's ID. */
+export async function recordApplied(env: Env, job: JobRow, actor: string): Promise<number> {
+  const t = now();
+  await env.DB.prepare("INSERT INTO applications (job_id, status, by_hand, submitted_at, created_at, updated_at) VALUES (?1, 'submitted', 1, ?2, ?2, ?2) ON CONFLICT DO NOTHING").bind(job.id, t).run();
+  const { id } = (await env.DB.prepare("SELECT id FROM applications WHERE job_id = ?").bind(job.id).first<{ id: number }>())!;
+  await env.DB.batch([
+    env.DB.prepare("UPDATE jobs SET status = 'applying', reason = NULL WHERE id = ?").bind(job.id),
+    env.DB.prepare("INSERT INTO application_events (application_id, to_status, note, at) SELECT ?1, 'submitted', 'You marked it as applied', ?2 WHERE NOT EXISTS (SELECT 1 FROM application_events WHERE application_id = ?1)").bind(id, t),
+  ]);
+  await log(env, "recorded an application", `${job.title} at ${job.company}`, { applicationId: id, actor });
+  return id;
 }
 
 /** An email named the position that an earlier one left out */
@@ -79,25 +94,19 @@ export async function nameRole(env: Env, app: AppRow, company: string, role: str
   await env.DB.prepare("UPDATE OR IGNORE jobs SET title = ?1, external_id = ?2, fingerprint = ?2 WHERE id = ?3 AND kind = 'email' AND title = ?4").bind(role, print, app.job_id, NO_ROLE).run();
 }
 
-/** Whether the first pass over older email is still under way, so what Alex applied to is not fully known */
-export async function importing(env: Env): Promise<boolean> {
-  if (await env.DB.prepare("SELECT 1 FROM thinking WHERE kind = 'import' AND status IN ('waiting', 'claimed')").first()) return true;
-  if (!(await getSettings(env)).emailEnabled || !await vaultHas(env, "gmail")) return false;
-  return !await env.DB.prepare("SELECT 1 FROM mail_sync WHERE imported = 1").first();
-}
-
-const STAGES = ["submitted", "assessment", "interview", "offer", "rejected"];
+const STAGES = ["stale", "submitted", "assessment", "interview", "offer", "rejected"];
 /** Alex says two entries are one application. The one found in email goes, and its emails and history move over. */
 export async function mergeApplied(env: Env, from: AppRow, into: AppRow, actor: string): Promise<string | null> {
   const job = (await env.DB.prepare("SELECT kind, company, title FROM jobs WHERE id = ?").bind(from.job_id).first<{ kind: string; company: string; title: string }>())!;
   if (from.id === into.id || job.kind !== "email") return "Only an application that was found in your email can be joined to another";
-  if (![...STAGES, "unverified", "manual"].includes(into.status)) return "The agent is still working on the other application";
   const later = STAGES.indexOf(from.status) > STAGES.indexOf(into.status);
   const first = Math.min(from.submitted_at ?? Infinity, into.submitted_at ?? Infinity);
   await log(env, "joined two entries for one application", `${job.title} at ${job.company}`, { applicationId: into.id, actor });
   await env.DB.batch([
     env.DB.prepare("UPDATE emails SET application_id = ? WHERE application_id = ?").bind(into.id, from.id),
     env.DB.prepare("UPDATE action_items SET application_id = ? WHERE application_id = ?").bind(into.id, from.id),
+    env.DB.prepare("UPDATE events SET application_id = ? WHERE application_id = ?").bind(into.id, from.id),
+    env.DB.prepare("UPDATE OR IGNORE contacts SET application_id = ? WHERE application_id = ?").bind(into.id, from.id),
     env.DB.prepare("UPDATE application_events SET application_id = ? WHERE application_id = ? AND to_status != 'submitted'").bind(into.id, from.id),
     env.DB.prepare("UPDATE applications SET status = ?, submitted_at = ?, updated_at = ? WHERE id = ?").bind(later ? from.status : into.status, Number.isFinite(first) ? first : null, now(), into.id),
     env.DB.prepare("DELETE FROM applications WHERE id = ?").bind(from.id),

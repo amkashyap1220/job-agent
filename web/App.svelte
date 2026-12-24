@@ -3,21 +3,23 @@
   import Actions from "./pages/Actions.svelte";
   import Activity from "./pages/Activity.svelte";
   import Application from "./pages/Application.svelte";
+  import Charts from "./pages/Charts.svelte";
+  import Email from "./pages/Email.svelte";
   import Applications from "./pages/Applications.svelte";
   import Discovery from "./pages/Discovery.svelte";
   import Overview from "./pages/Overview.svelte";
   import Profile from "./pages/Profile.svelte";
-  import Rejections from "./pages/Rejections.svelte";
+  import Schedule from "./pages/Schedule.svelte";
   import Settings from "./pages/Settings.svelte";
 
-  const pages = { overview: ["Overview", Overview], actions: ["Action required", Actions], applications: ["Applications", Applications], discovery: ["Job discovery", Discovery], rejections: ["Rejections", Rejections], activity: ["Agent activity", Activity], profile: ["Resume and profile", Profile], settings: ["Settings", Settings] } as const;
+  const pages = { overview: ["Overview", Overview], actions: ["Action required", Actions], schedule: ["Schedule", Schedule], jobs: ["Recommended jobs", Discovery], applications: ["Applications", Applications], email: ["Email", Email], charts: ["Charts", Charts], activity: ["Activity", Activity], profile: ["Resume and profile", Profile], settings: ["Settings", Settings] } as const;
   const key = $derived((route.now.page in pages ? route.now.page : "overview") as keyof typeof pages);
   const Page = $derived(pages[key][1]);
 
   $effect(() => { void route.now; api<unknown[]>("/actions").then((a) => (open.actions = a.length)).catch(() => {}); });
 </script>
 
-<svelte:head><title>{pages[key][0]} · Job agent</title></svelte:head>
+<svelte:head><title>{pages[key][0]} · Job tracker</title></svelte:head>
 <div class="shell">
   <nav aria-label="Pages">
     <a class="home" href="/private/">Private projects</a>

@@ -1,5 +1,5 @@
 import type { Env } from "./env";
-import { completeProfile, Profile, Settings, type Answers, type Field } from "./schema";
+import { completeProfile, Profile, Settings } from "./schema";
 import { now } from "./util";
 
 export interface JobRow {
@@ -9,9 +9,8 @@ export interface JobRow {
   found_at: number; scored_at: number | null;
 }
 export interface AppRow {
-  id: number; job_id: number; resume_id: number | null; status: string; last_step: string | null; fields: string; answers: string;
-  live: number; approved_at: number | null; submit_intent_at: number | null; submitted_at: number | null; by_hand: number; screenshot_key: string | null;
-  attempts: number; next_attempt_at: number; error: string | null; created_at: number; updated_at: number;
+  id: number; job_id: number; resume_id: number | null; status: string; submitted_at: number | null; by_hand: number;
+  notes: string; keep: number; cleared_at: number | null; created_at: number; updated_at: number;
 }
 export interface ResumeRow { id: number; label: string; file_name: string; r2_key: string; size: number; is_default: number }
 
@@ -52,7 +51,7 @@ export async function closeActions(env: Env, applicationId: number, kinds?: stri
     .bind(now(), applicationId, ...(kinds ?? [])).run();
 }
 
-const COLUMNS = ["resume_id", "last_step", "fields", "answers", "live", "approved_at", "submitted_at", "screenshot_key", "attempts", "next_attempt_at", "error", "by_hand"] as const;
+const COLUMNS = ["submitted_at", "by_hand", "notes", "keep", "cleared_at"] as const;
 type Changes = Partial<Record<(typeof COLUMNS)[number], string | number | null>>;
 
 export async function updateApp(env: Env, id: number, changes: Changes) {
@@ -72,12 +71,9 @@ export async function moveApp(env: Env, id: number, from: string | string[], to:
   if (!res.meta.changes) return false;
   await env.DB.prepare("INSERT INTO application_events (application_id, from_status, to_status, note, at) VALUES (?, ?, ?, ?, ?)")
     .bind(id, before.status, to, note || null, at).run();
-  await log(env, `application ${to.replace(/_/g, " ")}`, note, { applicationId: id, actor, level: to === "failed" ? "error" : "info" });
+  await log(env, `application ${to.replace(/_/g, " ")}`, note, { applicationId: id, actor });
   return true;
 }
 
 export const getApp = (env: Env, id: number) => env.DB.prepare("SELECT * FROM applications WHERE id = ?").bind(id).first<AppRow>();
 export const getJob = (env: Env, id: number) => env.DB.prepare("SELECT * FROM jobs WHERE id = ?").bind(id).first<JobRow>();
-export const parseFields = (a: AppRow) => JSON.parse(a.fields) as Field[];
-export const parseAnswers = (a: AppRow) => JSON.parse(a.answers) as Answers;
-export const defaultResume = (env: Env) => env.DB.prepare("SELECT * FROM resumes WHERE deleted_at IS NULL ORDER BY is_default DESC, id DESC LIMIT 1").first<ResumeRow>();
