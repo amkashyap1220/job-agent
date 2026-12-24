@@ -2,7 +2,6 @@
 import { z } from "zod";
 import { getJob, getProfile, getSettings, log, type JobRow } from "./db";
 import type { Assessment, Profile, Requirement, Settings } from "./schema";
-import { queueApplication } from "./workflow";
 import type { Work } from "./queue";
 import { norm, now, quoted } from "./util";
 
@@ -77,7 +76,6 @@ Do not give a score: it is calculated from your list.`,
     await env.DB.prepare("UPDATE jobs SET status = ?, reason = ?, score = ?, assessment = ?, scored_at = ? WHERE id = ? AND status = 'scoring'")
       .bind(good ? "recommended" : "low_match", good ? null : conflict ?? `Score is below your minimum of ${settings.minScore}`, score, JSON.stringify(assessment), now(), job.id).run();
     await log(env, "scored a job", `${job.title} at ${job.company}: ${score}`);
-    if (good && settings.autoPrepare) await queueApplication(env, job.id, "agent");
   },
 };
 
