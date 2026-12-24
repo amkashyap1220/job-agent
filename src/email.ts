@@ -48,6 +48,8 @@ const NEXT: Partial<Record<Kind, { to: string; from: string[] }>> = {
   offer: { to: "offer", from: ["submitted", "assessment", "interview", "unverified", "stale"] },
   rejection: { to: "rejected", from: ["submitted", "assessment", "interview", "unverified", "stale"] },
 };
+/** Raise this when the search changes, so the last two months are searched once more. mail_sync.sent holds the number of the last full search. */
+const SEARCH = 2;
 const IMPORT_DAYS = 61, BATCH = 10;
 
 const show = (m: Mail, length: number) => ({ id: m.id, from: m.from, to: m.to, subject: m.subject, receivedAt: new Date(m.receivedAt).toISOString(), text: m.text.slice(0, length) });
@@ -56,8 +58,7 @@ export async function readMail(env: Env): Promise<string> {
   const t = now();
   await env.DB.prepare("INSERT INTO mail_sync (id, since) VALUES (1, ?) ON CONFLICT DO NOTHING").bind(t - IMPORT_DAYS * DAY).run();
   const sync = (await env.DB.prepare("SELECT since, imported, sent FROM mail_sync").first<{ since: number; imported: number; sent: number }>())!;
-  // Sent mail was added later, so it gets a first pass of its own
-  const first = !sync.imported || !sync.sent;
+  const first = !sync.imported || sync.sent < SEARCH;
   const threads = new Set((await env.DB.prepare("SELECT DISTINCT thread_id FROM emails WHERE kind NOT IN ('other', 'job_alert')").all<{ thread_id: string }>()).results.map((r) => r.thread_id));
   const people = (await env.DB.prepare("SELECT DISTINCT lower(email) AS email FROM contacts WHERE email LIKE '%_@_%' ORDER BY id DESC LIMIT 60").all<{ email: string }>()).results.map((p) => p.email).filter((e) => /^[\w.+-]+@[\w.-]+$/.test(e));
   const { mail, left } = await newMail(env, [first ? IMPORT_QUERY : QUERY, SENT_QUERY, ...(people.length ? [peopleQuery(people)] : [])], first ? t - IMPORT_DAYS * DAY : sync.since, threads, async (ids) => {
@@ -84,7 +85,7 @@ export async function readMail(env: Env): Promise<string> {
   await readAgain(env, timezone);
   // Two days of overlap, because mail can turn up late. Emails already read are skipped.
   if (left) await env.DB.prepare("UPDATE mail_sync SET behind = 1").run();
-  else await env.DB.prepare("UPDATE mail_sync SET behind = 0, imported = 1, sent = 1, since = ?").bind(t - 2 * DAY).run();
+  else await env.DB.prepare("UPDATE mail_sync SET behind = 0, imported = 1, sent = ?, since = ?").bind(SEARCH, t - 2 * DAY).run();
   return `${got.length} new emails and ${sent.length} you sent${left ? `, ${left} still to fetch` : ""}`;
 }
 

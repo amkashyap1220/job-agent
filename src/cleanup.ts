@@ -11,7 +11,7 @@ const LAST = `MAX(COALESCE(a.submitted_at, a.created_at), COALESCE((SELECT MAX(r
 export async function cleanUp(env: Env): Promise<string | null> {
   // Until every email is in, a job can look quieter than it is
   const reading = await env.DB.prepare("SELECT 1 FROM emails WHERE (kind = 'unread' AND created_at > ?) OR again = 1 LIMIT 1").bind(now() - 3 * DAY).first();
-  if (reading || !await env.DB.prepare("SELECT 1 FROM mail_sync WHERE sent = 1 AND behind = 0").first()) return null;
+  if (reading || !await env.DB.prepare("SELECT 1 FROM mail_sync WHERE sent > 0 AND behind = 0").first()) return null;
   const t = now();
   const { results } = await env.DB.prepare(`SELECT a.id, a.status, j.company, j.title, ${LAST} AS last FROM applications a JOIN jobs j ON j.id = a.job_id
     WHERE a.cleared_at IS NULL AND a.keep = 0 AND a.status != 'offer' AND (a.status = 'rejected' OR ${LAST} < ?1)

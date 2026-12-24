@@ -84,6 +84,13 @@ describe("email in both directions", () => {
     const asked = vi.mocked(fetch).mock.calls.map(([u]) => new URL(String(u)).searchParams.get("q") ?? "");
     expect(asked.some((q) => q.startsWith("{from:robin@gamma.example to:robin@gamma.example}"))).toBe(true); expect(asked.some((q) => q.startsWith("in:sent {resume"))).toBe(true);
   });
+  it("goes back two months again after the search was widened", async () => {
+    await connected(); google([]);
+    await env.DB.prepare("INSERT INTO mail_sync (id, since, imported, behind, sent) VALUES (1, ?, 1, 0, 1)").bind(Date.now() - 2 * DAY).run();
+    const days = () => vi.mocked(fetch).mock.calls.flatMap(([u]) => new URL(String(u)).searchParams.get("q")?.match(/after:(\d+)/)?.[1] ?? []).map((s) => Math.round((Date.now() - Number(s) * 1000) / DAY));
+    await readMail(env); expect(new Set(days())).toEqual(new Set([61]));
+    vi.mocked(fetch).mockClear(); await readMail(env); expect(new Set(days())).toEqual(new Set([2]));
+  });
   it("keeps nothing of sent mail that is not about a job", async () => {
     await connected(); google([{ id: "p1", thread: "p", ago: 1, from: "sam@example.com", to: "friend@example.com", subject: "New role as an uncle", text: "Hi", sent: true }]);
     await readMail(env); await answerNext({ readings: [{ ...base, emailId: "p1", kind: "other" }] });
