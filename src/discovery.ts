@@ -60,10 +60,14 @@ export async function discover(env: Env): Promise<string> {
   if (!s.titles.length) return "No target job titles are set";
   const { results } = await env.DB.prepare("SELECT id, kind, token, company, last_ok_at FROM sources WHERE enabled = 1 ORDER BY last_ok_at").all<SourceRow>();
   let added = 0, failed = 0;
+  const wide: string[] = [];
   for (const source of results) {
     if ((source.last_ok_at ?? 0) > now() - (SOURCES[source.kind].every ?? 0)) continue;
     try {
-      added += await saveJobs(env, source, await SOURCES[source.kind].list(source.token, s), s);
+      const found = await SOURCES[source.kind].list(source.token, s);
+      added += await saveJobs(env, source, found, s);
+      // Tells a site with no fitting jobs from one that stopped answering properly
+      if (SITEWIDE.includes(source.kind)) wide.push(`${source.company}: ${found.filter((j) => titleMatches(j.title, s)).length} of ${found.length} titles fit`);
       await env.DB.prepare("UPDATE sources SET last_ok_at = ?, last_error = NULL WHERE id = ?").bind(now(), source.id).run();
     } catch (e) {
       failed++;
@@ -71,7 +75,7 @@ export async function discover(env: Env): Promise<string> {
       await log(env, "could not read a job site", `${source.company}: ${errorText(e)}`, { level: "warn" });
     }
   }
-  return `Read ${results.length - failed} of ${results.length} sites, found ${added} new jobs`;
+  return `Read ${results.length - failed} of ${results.length} sites, found ${added} new jobs${wide.length ? ` (${wide.join(", ")})` : ""}`;
 }
 
 /** Hands new jobs to Claude for scoring, up to the daily limit */
