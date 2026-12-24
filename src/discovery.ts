@@ -51,6 +51,8 @@ export async function saveJobs(env: Env, source: SourceRow, found: FoundJob[], s
     AND fingerprint IN (SELECT fingerprint FROM jobs WHERE source_id = ? AND status IN ('new', 'scoring', 'recommended'))`).bind(source.id).run();
   return added;
 }
+/** How many jobs a day Claude looks up on the employer's own site */
+const LEADS_PER_DAY = 40;
 const LEAD = "Not scored: the site gives only a short summary";
 
 export async function discover(env: Env): Promise<string> {
@@ -153,7 +155,7 @@ export async function queueLeads(env: Env): Promise<number> {
   const today = await env.DB.prepare("SELECT COUNT(*) AS n FROM thinking WHERE kind = 'boards' AND ref LIKE 'job:%' AND created_at >= ?").bind(startOfDay(s.timezone)).first<{ n: number }>();
   const { results } = await env.DB.prepare(`SELECT * FROM jobs WHERE ((kind IN ('alert', 'manual', 'dice') AND status = 'needs_description')
       OR (status = 'applying' AND description IS NULL AND title != ?1 AND id IN (SELECT job_id FROM applications WHERE status IN ('submitted', 'assessment', 'interview', 'offer'))))
-    AND NOT EXISTS (SELECT 1 FROM thinking t WHERE t.kind = 'boards' AND t.ref = 'job:' || jobs.id) ORDER BY status = 'applying' DESC, priority DESC, found_at DESC LIMIT ?2`).bind(NO_ROLE, Math.max(0, 20 - today!.n)).all<JobRow>();
+    AND NOT EXISTS (SELECT 1 FROM thinking t WHERE t.kind = 'boards' AND t.ref = 'job:' || jobs.id) ORDER BY status = 'applying' DESC, priority DESC, found_at DESC LIMIT ?2`).bind(NO_ROLE, Math.max(0, LEADS_PER_DAY - today!.n)).all<JobRow>();
   for (const j of results) {
     await think(env, "boards", `job:${j.id}`, { job: { title: j.title, company: j.company, location: j.location } });
     if (j.status !== "applying") await env.DB.prepare("UPDATE jobs SET reason = ? WHERE id = ?").bind(LOOKING, j.id).run();

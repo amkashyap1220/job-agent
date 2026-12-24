@@ -35,7 +35,7 @@ const Reading = Base.extend({
 const Import = z.object({ readings: z.array(Base.extend({ emailId: z.string() })).describe("One entry for each email") });
 const Sent = z.object({ readings: z.array(About.extend({
   emailId: z.string(),
-  kind: z.enum(["application", "reply", "follow_up", "networking", "withdrawal", "other"]).describe("application: applying for a job by email. networking: asking someone for an introduction, a referral or advice on finding a job. withdrawal: taking an application back. other: not about the candidate's own job search."),
+  kind: z.enum(["application", "reply", "follow_up", "networking", "withdrawal", "other"]).describe("application: applying for a job by email. networking: asking someone at an employer, a recruiter or a professional contact for an introduction, a referral or news about a job, or answering them about it. withdrawal: taking an application back. other: not about the candidate's own job search, or only sharing a resume with a friend or relative for feedback, printing or safekeeping, or chatting with them about the search."),
   people: People,
 })).describe("One entry for each email") });
 const Again = z.object({ readings: z.array(Details.extend({ emailId: z.string() })).describe("One entry for each email") });
@@ -49,7 +49,7 @@ const NEXT: Partial<Record<Kind, { to: string; from: string[] }>> = {
   rejection: { to: "rejected", from: ["submitted", "assessment", "interview", "unverified", "stale"] },
 };
 /** Raise this when the search changes, so the last two months are searched once more. mail_sync.sent holds the number of the last full search. */
-const SEARCH = 2;
+const SEARCH = 3;
 const IMPORT_DAYS = 61, BATCH = 10;
 
 const show = (m: Mail, length: number) => ({ id: m.id, from: m.from, to: m.to, subject: m.subject, receivedAt: new Date(m.receivedAt).toISOString(), text: m.text.slice(0, length) });
@@ -145,7 +145,7 @@ export const importWork: Work<typeof Import> = {
 
 /** Emails Alex wrote */
 export const sentWork: Work<typeof Sent> = {
-  instructions: `The candidate wrote these emails. Say for each whether it belongs to their own job search and which application it is about. The application may have been discussed in another conversation, or with the employer under another address. people are the ones the candidate wrote to, never the candidate. Return one entry for each email, with its id as emailId.`,
+  instructions: `The candidate wrote these emails. Say for each whether it belongs to their own job search and which application it is about. Judge what an email is for by what it says, not by the kind of address it goes to: a friend can have a company address, and a referral can go to a private one. A resume sent with little or no text and no word of a job, a referral or an application is other. The application may have been discussed in another conversation, or with the employer under another address. people are the ones the candidate wrote to, never the candidate. Return one entry for each email, with its id as emailId.`,
   schema: Sent,
   async apply(env, _ref, { readings }, input) {
     for (const { e, r } of pairs(input, readings)) {
