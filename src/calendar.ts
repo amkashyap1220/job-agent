@@ -5,7 +5,7 @@
 import { addAction, getSettings, log } from "./db";
 import type { Env } from "./env";
 import { google } from "./gmail";
-import type { EventRow } from "./schedule";
+import { mergeSame, type EventRow } from "./schedule";
 import { dateIn, pickSlot } from "./time";
 import { DAY, MINUTE, norm, now } from "./util";
 
@@ -91,6 +91,7 @@ export async function tidy(env: Env) {
 
 export async function syncCalendar(env: Env): Promise<string | null> {
   await tidy(env);
+  await mergeSame(env);
   if (!await env.DB.prepare("SELECT 1 FROM calendar_sync WHERE granted = 1").first()) {
     // Asked once. Settings and Schedule keep showing that it is not connected.
     if (!await env.DB.prepare("SELECT 1 FROM action_items WHERE dedupe = 'calendar-access'").first()) await addAction(env, { kind: "system", title: "Let the agent use your calendar", detail: "Connect Google again in Settings and tick the calendar box. Interviews and assessments then go on your Google Calendar.", dedupe: "calendar-access" });

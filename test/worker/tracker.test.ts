@@ -154,6 +154,18 @@ describe("calendar", () => {
     expect(talk.summary).toBe("Interview: Gamma Supply"); expect(test.summary).toMatch(/^Assessment: Delta Trading \(due /);
     expect(Date.parse(test.end.dateTime) - Date.parse(test.start.dateTime)).toBe(1.5 * HOUR); expect(Date.parse(test.end.dateTime)).toBeLessThan(due);
   });
+  it.each([[false], [true]])("joins one test announced by the employer and by the testing site (already on the calendar: %s)", async (placed) => {
+    await connected(); const app = await applied({ company: "Delta Trading" }), test = { what: "assessment", fixed: 0, minutes: 90 };
+    await env.DB.prepare("INSERT INTO emails (id, thread_id, sender, subject, received_at, kind, created_at) VALUES ('s1', 's', 'x', 'Test', 1, 'assessment', 1)").run();
+    const on = (id: string) => (placed ? { starts_at: at - 2 * DAY, ends_at: at - 2 * DAY + 1.5 * HOUR, calendar_id: id, dirty: 0 } : {});
+    const site = await add({ ...test, title: "Assessment: Testsite", due_at: at, link: "https://tests.example/1", email_id: "s1", ...on("a") }), own = await add({ ...test, title: "Assessment: Delta Trading", due_at: at + 120_000, application_id: app, ...on("b") });
+    const other = await applied({ company: "Gamma" }); await add({ ...test, title: "Assessment: Gamma", due_at: at, application_id: other });
+    const mine = (id: string, e: number) => entry("x", at - 2 * DAY, { id, extendedProperties: { private: { jobAgent: String(e) } } });
+    const { entries } = google([], placed ? [mine("a", site), mine("b", own)] : []); await syncCalendar(env); await syncCalendar(env);
+    expect(entries.filter((e) => e.status !== "cancelled").map((e) => e.summary.replace(/ \(.*/, "")).sort()).toEqual(["Assessment: Delta Trading", "Assessment: Gamma"]);
+    expect((await events()).filter((e) => e.status === "open").map((e) => [e.title, e.link])).toEqual([["Assessment: Delta Trading", "https://tests.example/1"], ["Assessment: Gamma", ""]]);
+    expect(await env.DB.prepare("SELECT application_id, again FROM emails").first()).toEqual({ application_id: app, again: 1 });
+  });
   it("uses the time Alex already planned for an assessment", async () => {
     await connected(); await add({ what: "assessment", title: "Assessment: Delta Trading", fixed: 0, minutes: 90, due_at: at });
     const { entries } = google([], [entry("delta c# thing", at - 3 * DAY)]); await syncCalendar(env);

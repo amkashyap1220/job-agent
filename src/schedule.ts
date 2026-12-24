@@ -55,7 +55,7 @@ export async function saveSchedule(env: Env, email: Email, app: AppRow | null, i
     const end = fixed ? (at(i.end) ?? 0) > start! ? at(i.end)! : start! + minutes * MINUTE : null;
     const link = /^https:\/\/\S+$/.test(i.link) && source.includes(i.link) ? i.link : "";
     if (old) {
-      const moved = fixed ? old.starts_at !== start || old.ends_at !== end || !old.fixed : old.due_at !== due;
+      const moved = fixed ? old.starts_at !== start || old.ends_at !== end || !old.fixed : Boolean(old.fixed) || !near(old.due_at, due);
       if (old.status !== "open") continue;
       if (!moved) { await env.DB.prepare("UPDATE events SET link = CASE WHEN ?1 != '' THEN ?1 ELSE link END, invite = COALESCE(?2, invite), application_id = COALESCE(application_id, ?3), dirty = 1 WHERE id = ?4").bind(link, email.invite, app?.id ?? null, old.id).run(); await due_(env); continue; }
       // A window keeps its chosen time if that is still before the new deadline
@@ -76,12 +76,40 @@ export async function saveSchedule(env: Env, email: Email, app: AppRow | null, i
 /** Has the calendar brought up to date within a minute */
 const due_ = (env: Env) => env.DB.prepare("UPDATE tasks SET next_at = 0 WHERE name = 'calendar'").run();
 
+/** Two emails about one deadline can differ by a few minutes, for example when one counts from the moment it was sent */
+const near = (a: number | null, b: number | null) => a !== null && b !== null && Math.abs(a - b) <= 10 * MINUTE;
+
+/**
+ * One test is often announced twice: by the employer, and by the testing site, which doesn't name the employer.
+ * Two dates of one kind at the same moment are one event, unless they belong to two different applications.
+ */
+export async function mergeSame(env: Env) {
+  const { results } = await env.DB.prepare("SELECT * FROM events WHERE status = 'open' ORDER BY application_id IS NULL, id").all<EventRow>();
+  const kept: EventRow[] = [];
+  for (const e of results) {
+    const k = kept.find((o) => o.what === e.what && o.fixed === e.fixed && (e.fixed ? near(o.starts_at, e.starts_at) : near(o.due_at, e.due_at)) && (e.application_id === null || e.application_id === o.application_id));
+    if (!k) { kept.push(e); continue; }
+    const placed = (x: EventRow) => x.calendar_id !== null, move = placed(e) && !placed(k);
+    // The testing site's own email has the link that starts the test
+    const link = e.application_id === null && e.link ? e.link : k.link || e.link;
+    Object.assign(k, { link, ...(move ? { calendar_id: e.calendar_id } : {}) });
+    await env.DB.batch([
+      env.DB.prepare(`UPDATE events SET link = ?, invite = COALESCE(invite, ?), dirty = 1${move ? ", calendar_id = ?, calendar_own = ?, starts_at = ?, ends_at = ?" : ""} WHERE id = ?`).bind(link, e.invite, ...(move ? [e.calendar_id, e.calendar_own, e.starts_at, e.ends_at] : []), k.id),
+      // Its email belongs to the same application, so its text and people are collected too
+      env.DB.prepare("UPDATE emails SET application_id = ?1, again = 1 WHERE id = ?2 AND application_id IS NULL AND ?1 IS NOT NULL").bind(k.application_id, e.email_id),
+      // Both on the calendar already: the next lines of the calendar run take the second one off
+      !move && placed(e) && e.calendar_own ? env.DB.prepare("UPDATE events SET status = 'cancelled', dirty = 1 WHERE id = ?").bind(e.id) : env.DB.prepare("DELETE FROM events WHERE id = ?").bind(e.id),
+    ]);
+    await log(env, "joined two dates for one event", `${e.title} and ${k.title}`, k.application_id ? { applicationId: k.application_id } : {});
+  }
+}
+
 async function findEvent(env: Env, email: Email, app: AppRow | null, i: z.infer<typeof Schedule>[number], seen: Set<number>, start: number | null, due: number | null): Promise<(EventRow & { newer: boolean }) | null> {
   const { results } = await env.DB.prepare("SELECT e.*, m.received_at AS told_at FROM events e LEFT JOIN emails m ON m.id = e.email_id WHERE e.thread_id = ?1 OR (e.application_id = ?2 AND ?2 IS NOT NULL) OR e.id = ?3 OR (e.invite = ?4 AND ?4 IS NOT NULL) ORDER BY e.id DESC")
     .bind(email.thread_id, app?.id ?? null, i.eventId !== null && seen.has(i.eventId) ? i.eventId : -1, email.invite).all<EventRow & { told_at: number | null }>();
   const same = results.filter((e) => e.what === i.what);
   const hit = results.find((e) => e.id === i.eventId && seen.has(e.id))
-    ?? results.find((e) => (start !== null && e.fixed && e.starts_at === start) || (i.type === "window" && !e.fixed && e.what === i.what && e.due_at === due))
+    ?? results.find((e) => (start !== null && e.fixed && e.starts_at === start) || (i.type === "window" && !e.fixed && e.what === i.what && near(e.due_at, due)))
     ?? results.find((e) => email.invite && e.invite === email.invite)
     // Not on Claude's list, because it was added while this email was waiting. Two dates in one email are two events.
     ?? same.find((e) => e.status === "open" && !seen.has(e.id) && e.email_id !== email.id);
