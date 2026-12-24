@@ -77,6 +77,13 @@ describe("email in both directions", () => {
     await env.DB.prepare("INSERT INTO emails (id, thread_id, sender, subject, received_at, kind, direction, created_at) VALUES ('a4', 't3', '', '', ?, 'unread', 'out', 1)").bind(Date.now() + 1000).run();
     expect((await call("/emails")).body.unanswered).toEqual([]);
   });
+  it("also looks for people it knows, under any subject", async () => {
+    await connected(); const app = await applied(); google([]);
+    await env.DB.prepare("INSERT INTO contacts (application_id, name, name_key, email) VALUES (?, 'Robin Vale', 'robin vale', 'Robin@gamma.example')").bind(app).run();
+    await readMail(env);
+    const asked = vi.mocked(fetch).mock.calls.map(([u]) => new URL(String(u)).searchParams.get("q") ?? "");
+    expect(asked.some((q) => q.startsWith("{from:robin@gamma.example to:robin@gamma.example}"))).toBe(true); expect(asked.some((q) => q.startsWith("in:sent {resume"))).toBe(true);
+  });
   it("keeps nothing of sent mail that is not about a job", async () => {
     await connected(); google([{ id: "p1", thread: "p", ago: 1, from: "sam@example.com", to: "friend@example.com", subject: "New role as an uncle", text: "Hi", sent: true }]);
     await readMail(env); await answerNext({ readings: [{ ...base, emailId: "p1", kind: "other" }] });
@@ -90,6 +97,16 @@ describe("email in both directions", () => {
     const { row, problem } = await answerNext({ readings: [{ emailId: "o1", needsReply: false, people: [], schedule: [{ ...when, type: "window", what: "assessment", due, minutes: 90, evidence: line }] }] });
     expect(problem).toBeNull(); expect(row.kind).toBe("details");
     expect((await call(`/applications/${app}`)).body).toMatchObject({ emails: [{ body: line }], events: [{ title: "Assessment: Delta", fixed: 0, due_at: moment(due, TZ), minutes: 90 }] });
+  });
+  it("takes the start link from the testing site's email, also when the employer's email came later", async () => {
+    await connected(); const app = await applied({ company: "Delta" }), due = local(6, "15:00"), line = "The test has a 7-day window.", link = "http://url1.tests.example/ls/click?upn=u001.a-2Bb";
+    google([{ id: "o1", thread: "o", ago: 1, from: "Tests <no-reply@tests.example>", subject: "Your test", text: `${line} Start (${link})` }]);
+    await env.DB.batch([
+      env.DB.prepare("INSERT INTO emails (id, thread_id, sender, subject, received_at, kind, application_id, again, created_at) VALUES ('o1', 'o', 'x', 'Your test', ?1, 'assessment', ?2, 1, 1), ('o2', 'p', 'x', 'Your test', ?1 + 90000, 'assessment', ?2, 0, 1)").bind(Date.now() - DAY, app),
+      env.DB.prepare("INSERT INTO events (what, title, application_id, email_id, thread_id, fixed, due_at, minutes, created_at, updated_at) VALUES ('assessment', 'Assessment: Delta', ?, 'o2', 'p', 0, ?, 90, 1, 1)").bind(app, moment(due, TZ)! + 90_000)]);
+    await readMail(env);
+    await answerNext({ readings: [{ emailId: "o1", needsReply: false, people: [], schedule: [{ ...when, type: "window", what: "assessment", due, minutes: 90, link, evidence: line }] }] });
+    expect(await events()).toMatchObject([{ title: "Assessment: Delta", link }]);
   });
   it("asks about a date that the email does not really give", async () => {
     await connected(); const app = await applied(); google([{ id: "q1", thread: "q", ago: 0, from: "a@b.example", subject: "Talk", text: "Let's talk soon." }]);

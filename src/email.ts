@@ -5,7 +5,7 @@ import { People, savePeople } from "./contacts";
 import { addAction, closeActions, getApp, getSettings, log, moveApp, updateApp, type AppRow } from "./db";
 import { addLead } from "./discovery";
 import type { Env } from "./env";
-import { IMPORT_QUERY, newMail, QUERY, readMessages, type Mail } from "./gmail";
+import { IMPORT_QUERY, newMail, peopleQuery, QUERY, readMessages, SENT_QUERY, type Mail } from "./gmail";
 import { RejectedAnswer, think, type Work } from "./queue";
 import { Schedule, saveSchedule } from "./schedule";
 import { DAY, now, quoted } from "./util";
@@ -35,7 +35,7 @@ const Reading = Base.extend({
 const Import = z.object({ readings: z.array(Base.extend({ emailId: z.string() })).describe("One entry for each email") });
 const Sent = z.object({ readings: z.array(About.extend({
   emailId: z.string(),
-  kind: z.enum(["application", "reply", "follow_up", "withdrawal", "other"]).describe("application: applying for a job by email. withdrawal: taking an application back. other: not about the candidate's own job search."),
+  kind: z.enum(["application", "reply", "follow_up", "networking", "withdrawal", "other"]).describe("application: applying for a job by email. networking: asking someone for an introduction, a referral or advice on finding a job. withdrawal: taking an application back. other: not about the candidate's own job search."),
   people: People,
 })).describe("One entry for each email") });
 const Again = z.object({ readings: z.array(Details.extend({ emailId: z.string() })).describe("One entry for each email") });
@@ -59,7 +59,8 @@ export async function readMail(env: Env): Promise<string> {
   // Sent mail was added later, so it gets a first pass of its own
   const first = !sync.imported || !sync.sent;
   const threads = new Set((await env.DB.prepare("SELECT DISTINCT thread_id FROM emails WHERE kind NOT IN ('other', 'job_alert')").all<{ thread_id: string }>()).results.map((r) => r.thread_id));
-  const { mail, left } = await newMail(env, first ? IMPORT_QUERY : QUERY, first ? t - IMPORT_DAYS * DAY : sync.since, threads, async (ids) => {
+  const people = (await env.DB.prepare("SELECT DISTINCT lower(email) AS email FROM contacts WHERE email LIKE '%_@_%' ORDER BY id DESC LIMIT 60").all<{ email: string }>()).results.map((p) => p.email).filter((e) => /^[\w.+-]+@[\w.-]+$/.test(e));
+  const { mail, left } = await newMail(env, [first ? IMPORT_QUERY : QUERY, SENT_QUERY, ...(people.length ? [peopleQuery(people)] : [])], first ? t - IMPORT_DAYS * DAY : sync.since, threads, async (ids) => {
     const known = new Set<string>();
     for (let i = 0; i < ids.length; i += 90) {
       const part = ids.slice(i, i + 90);

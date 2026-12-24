@@ -62,10 +62,13 @@ export function bodyText(p: Part): string {
 const ATS = ["greenhouse.io", "greenhouse-mail.io", "lever.co", "ashbyhq.com", "myworkday.com", "myworkdayjobs.com", "smartrecruiters.com", "icims.com", "jobvite.com", "workable.com", "workablemail.com", "recruitee.com", "newtonsoftware.com", "hackerrankforwork.com", "codesignal.com"];
 /** Sites whose job alerts are read for jobs to recommend */
 const JOB_SITES = ["linkedin.com", "indeed.com", "ziprecruiter.com", "glassdoor.com", "dice.com", "monster.com", "careerbuilder.com", "builtin.com", "wellfound.com"];
-const WORDS = ["application", "applying", "interview", "assessment", "candidacy", "candidate", "recruiter", "position", "opportunity", "\"next steps\"", "\"job offer\"", "\"offer letter\"", "role"];
+const WORDS = ["application", "applying", "interview", "assessment", "candidacy", "candidate", "recruiter", "recruiting", "position", "opportunity", "\"next steps\"", "\"job offer\"", "\"offer letter\"", "role"];
 const PHRASES = ["\"thank you for applying\"", "\"thanks for applying\"", "\"your application\"", "\"your recent application\"", "\"your candidacy\"", "\"you applied\"", "\"application was sent\""];
 const REST = "-in:chats -in:drafts";
-// Sent mail is searched for the same words. The rest of a conversation comes in through its thread (newMail).
+/** Sent mail is also searched in its text, because people write about jobs under any subject. Mail about something else is dropped after reading. */
+export const SENT_QUERY = `in:sent {resume interview recruiter "job application" filename:resume}`;
+/** Mail to and from the people known at an employer, who may start a new conversation at any time */
+export const peopleQuery = (addresses: string[]) => `{${addresses.map((a) => `from:${a} to:${a}`).join(" ")}} ${REST}`;
 export const QUERY = `{from:(${[...ATS, ...JOB_SITES].join(" OR ")}) subject:(${WORDS.join(" OR ")}) ${PHRASES.join(" ")}} ${REST}`;
 /** For the first pass: old job ads are of no use, so mail from job sites counts only if it speaks of an application */
 export const IMPORT_QUERY = `{from:(${ATS.join(" OR ")}) subject:(${WORDS.filter((w) => !["position", "opportunity", "role"].includes(w)).join(" OR ")}) ${PHRASES.join(" ")}} -from:(jobalerts-noreply@linkedin.com OR alert@indeed.com) -subject:"job alert" ${REST}`;
@@ -88,7 +91,7 @@ async function client(env: Env) {
 type Api = Awaited<ReturnType<typeof client>>;
 
 /** Links that open an account by themselves are cut from what is stored and what Claude reads */
-const ACCOUNT_LINK = /https:\/\/[^\s"'<>()]*(?:\/activate\/|passwordreset|resetpassword|verify)[^\s"'<>()]*/gi;
+const ACCOUNT_LINK = /https?:\/\/[^\s"'<>()]*(?:\/activate\/|passwordreset|resetpassword|verify)[^\s"'<>()]*/gi;
 export const hideLinks = (text: string) => text.replace(ACCOUNT_LINK, "[account link]");
 
 /** An invitation's own lines, such as DTSTART and LOCATION. Long lines are folded in the file, so they are joined first. */
@@ -119,8 +122,8 @@ export async function readMessages(env: Env, ids: string[]): Promise<Mail[]> {
   return out;
 }
 
-/** Mail since a time, oldest first, and how many more there are: what the query finds, and anything else in a conversation already known */
-export async function newMail(env: Env, query: string, since: number, threads: Set<string>, isKnown: (ids: string[]) => Promise<Set<string>>, limit = 40): Promise<{ mail: Mail[]; left: number }> {
+/** Mail since a time, oldest first, and how many more there are: what the queries find, and anything else in a conversation already known */
+export async function newMail(env: Env, queries: string[], since: number, threads: Set<string>, isKnown: (ids: string[]) => Promise<Set<string>>, limit = 40): Promise<{ mail: Mail[]; left: number }> {
   const api = await client(env);
   const list = async (q: string) => {
     const found: { id: string; threadId: string }[] = [];
@@ -132,7 +135,7 @@ export async function newMail(env: Env, query: string, since: number, threads: S
     } while (pageToken && found.length < 3000);
     return found;
   };
-  const hits = await list(query), known0 = new Set([...threads, ...hits.map((m) => m.threadId)]);
+  const hits = (await Promise.all(queries.map(list))).flat(), known0 = new Set([...threads, ...hits.map((m) => m.threadId)]);
   const rest = (await list(REST)).filter((m) => known0.has(m.threadId)), ids = [...new Set([...hits, ...rest].map((m) => m.id))];
   // Gmail's IDs grow with time, and Gmail lists the newest first
   const known = await isKnown(ids), order = new Map(ids.map((id, i) => [id, i]));

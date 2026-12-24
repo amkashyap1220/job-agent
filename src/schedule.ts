@@ -38,8 +38,13 @@ export async function saveSchedule(env: Env, email: Email, app: AppRow | null, i
     const at = (local: string) => (local ? moment(local, i.timezone || timezone) : null);
     const start = at(i.start), due = at(i.due);
     const old = await findEvent(env, email, app, i, seen, start, due);
-    // An email older than the one that set the date has nothing to add
-    if (old?.newer) continue;
+    // Testing sites often use http links that count clicks. Only Alex opens them.
+    const link = /^https?:\/\/\S+$/.test(i.link) && source.includes(i.link) ? i.link : "";
+    // An email older than the one that set the date can only add a link that was missing
+    if (old?.newer) {
+      if (link && !old.link && old.status === "open") { await env.DB.prepare("UPDATE events SET link = ?, dirty = 1 WHERE id = ?").bind(link, old.id).run(); await due_(env); }
+      continue;
+    }
     if (!quoted(i.evidence, source) || (i.type === "fixed" && !start) || (i.type === "window" && !due)) {
       if (i.type !== "finished" && email.received_at > t - 30 * 86_400_000) await addAction(env, { kind: "date_check", title: `Check the date in “${email.subject}”`, detail: "The agent could not read a date in this email with certainty, so it is not on your schedule.", emailId: email.id, ...(app ? { applicationId: app.id } : {}), payload: { url: `https://mail.google.com/mail/u/0/#all/${email.thread_id}` }, dedupe: `date:${email.id}` });
       continue;
@@ -53,7 +58,6 @@ export async function saveSchedule(env: Env, email: Email, app: AppRow | null, i
     }
     const fixed = i.type === "fixed", minutes = i.minutes ?? old?.minutes ?? LENGTH[i.what]!;
     const end = fixed ? (at(i.end) ?? 0) > start! ? at(i.end)! : start! + minutes * MINUTE : null;
-    const link = /^https:\/\/\S+$/.test(i.link) && source.includes(i.link) ? i.link : "";
     if (old) {
       const moved = fixed ? old.starts_at !== start || old.ends_at !== end || !old.fixed : Boolean(old.fixed) || !near(old.due_at, due);
       if (old.status !== "open") continue;
